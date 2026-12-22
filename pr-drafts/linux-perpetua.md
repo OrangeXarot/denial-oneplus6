@@ -97,3 +97,20 @@ the id of the DAI. Checked against linux-next on 2026-12-22: not fixed there.
 
 Not explained: why the saved file has the ports enabled only after some
 shutdowns.
+
+## 8. wifi: ath10k: optionally hand the MSA memory over before the modem runs
+
+Patch 0019. In 4 of 57 boots the phone froze about 11 s in. ath10k_snoc
+assigns the MSA memory with qcom_scm_assign_mem() while the modem runs, and
+that call sometimes hangs the SoC. Known since b70b3a36ec33, which added a
+20 ms sleep.
+
+To reproduce: assign the memory and take it back in a loop before msa_ready.
+With the modem running the phone hung after 16, 17 and 22 rounds. Longer
+sleeps, no CPU idle states and no kernel mapping of the memory did not help.
+With the modem off 999 rounds passed, and Wi-Fi worked afterwards.
+
+To settle: the module parameter is only for testing. For upstream the size
+of the secure region belongs in the device tree, and something has to make
+sure that the driver probes before the modem starts; here a service does it.
+Not tested on any other SDM845 phone.

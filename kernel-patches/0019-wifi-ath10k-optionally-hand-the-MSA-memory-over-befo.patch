@@ -1,0 +1,157 @@
+From abf6c24bfe9c5ff181cfce8cace54f3d876cdcb8 Mon Sep 17 00:00:00 2001
+From: OnePlus 6 Denial port <enchilada-port@localhost>
+Date: Tue, 22 Dec 2026 23:51:27 +0100
+Subject: [PATCH 19/19] wifi: ath10k: optionally hand the MSA memory over
+ before the modem runs
+
+On SDM845 the driver gives the MSA memory to the firmware with
+qcom_scm_assign_mem() while the modem is running, and that call sometimes
+hangs the whole SoC. Commit b70b3a36ec33 ("ath10k: qmi: Sleep for a while
+before assigning MSA memory") made it rarer with a 20 ms sleep. On the
+OnePlus 6 it still happened in 4 of 57 boots.
+
+Giving the memory and taking it back in a loop shows it within one boot:
+with the modem running the phone hung after 16 to 22 rounds (three
+runs), just after the firmware asked for the memory or later. With the
+modem off, 999 rounds passed and Wi-Fi then worked.
+
+Add the msa_secure_size module parameter. When it is set the driver splits
+the memory as the firmware is going to ask, hands it over at probe and
+keeps it there when the modem restarts. If the firmware asks for something
+else the driver gives up on Wi-Fi, since taking the memory back is the same
+risk. The driver has to be loaded before the modem is started. After the
+driver is unloaded Wi-Fi works again only after a reboot.
+
+The size depends on the firmware: 0x4000 on the OnePlus 6.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ drivers/net/wireless/ath/ath10k/qmi.c | 65 ++++++++++++++++++++++++++-
+ drivers/net/wireless/ath/ath10k/qmi.h |  1 +
+ 2 files changed, 64 insertions(+), 2 deletions(-)
+
+diff --git a/drivers/net/wireless/ath/ath10k/qmi.c b/drivers/net/wireless/ath/ath10k/qmi.c
+index 0d74548a5..815244295 100644
+--- a/drivers/net/wireless/ath/ath10k/qmi.c
++++ b/drivers/net/wireless/ath/ath10k/qmi.c
+@@ -29,6 +29,11 @@
+ #define SMEM_IMAGE_VERSION_ENTRY_SIZE	128
+ #define SMEM_IMAGE_VERSION_NAME_SIZE	75
+ 
++static unsigned int msa_secure_size;
++module_param(msa_secure_size, uint, 0444);
++MODULE_PARM_DESC(msa_secure_size,
++		 "Size of the secure region at the start of the MSA memory. When set, the memory goes to the firmware at probe, before the modem runs (default: 0, when the firmware asks)");
++
+ static int ath10k_qmi_map_msa_permission(struct ath10k_qmi *qmi,
+ 					 struct ath10k_msa_mem_info *mem_info)
+ {
+@@ -90,7 +95,7 @@ static int ath10k_qmi_setup_msa_permissions(struct ath10k_qmi *qmi)
+ 	int ret;
+ 	int i;
+ 
+-	if (qmi->msa_fixed_perm)
++	if (qmi->msa_fixed_perm || qmi->msa_early_perm)
+ 		return 0;
+ 
+ 	for (i = 0; i < qmi->nr_mem_region; i++) {
+@@ -111,13 +116,63 @@ static void ath10k_qmi_remove_msa_permission(struct ath10k_qmi *qmi)
+ {
+ 	int i;
+ 
+-	if (qmi->msa_fixed_perm)
++	if (qmi->msa_fixed_perm || qmi->msa_early_perm)
+ 		return;
+ 
+ 	for (i = 0; i < qmi->nr_mem_region; i++)
+ 		ath10k_qmi_unmap_msa_permission(qmi, &qmi->mem_region[i]);
+ }
+ 
++/*
++ * On SDM845 changing the owner of memory while the modem runs sometimes hangs
++ * the whole SoC. Hand the MSA memory over before the modem is started, and
++ * leave it with the firmware when the modem restarts.
++ */
++static void ath10k_qmi_early_msa_permissions(struct ath10k_qmi *qmi)
++{
++	struct ath10k *ar = qmi->ar;
++
++	if (!msa_secure_size || qmi->msa_fixed_perm)
++		return;
++
++	if (!PAGE_ALIGNED(msa_secure_size) || msa_secure_size >= ar->msa.mem_size) {
++		ath10k_warn(ar, "invalid msa_secure_size 0x%x\n", msa_secure_size);
++		return;
++	}
++
++	qmi->mem_region[0].addr = ar->msa.paddr;
++	qmi->mem_region[0].size = msa_secure_size;
++	qmi->mem_region[0].secure = true;
++	qmi->mem_region[1].addr = ar->msa.paddr + msa_secure_size;
++	qmi->mem_region[1].size = ar->msa.mem_size - msa_secure_size;
++	qmi->mem_region[1].secure = false;
++	qmi->nr_mem_region = 2;
++
++	if (!ath10k_qmi_setup_msa_permissions(qmi))
++		qmi->msa_early_perm = true;
++}
++
++/* Taking the memory back now could hang the SoC: refuse other regions */
++static int ath10k_qmi_check_early_msa(struct ath10k_qmi *qmi,
++				      const struct wlfw_msa_info_resp_msg_v01 *resp)
++{
++	bool match = resp->mem_region_info_len == qmi->nr_mem_region;
++	int i;
++
++	if (!qmi->msa_early_perm)
++		return 0;
++
++	for (i = 0; match && i < qmi->nr_mem_region; i++)
++		match = resp->mem_region_info[i].region_addr == qmi->mem_region[i].addr &&
++			resp->mem_region_info[i].size == qmi->mem_region[i].size &&
++			!!resp->mem_region_info[i].secure_flag == !!qmi->mem_region[i].secure;
++	if (match)
++		return 0;
++
++	ath10k_err(qmi->ar, "msa_secure_size does not match the firmware, no Wi-Fi\n");
++	return -EINVAL;
++}
++
+ static int ath10k_qmi_msa_mem_info_send_sync_msg(struct ath10k_qmi *qmi)
+ {
+ 	struct wlfw_msa_info_resp_msg_v01 resp = {};
+@@ -163,6 +218,10 @@ static int ath10k_qmi_msa_mem_info_send_sync_msg(struct ath10k_qmi *qmi)
+ 		goto out;
+ 	}
+ 
++	ret = ath10k_qmi_check_early_msa(qmi, &resp);
++	if (ret)
++		goto out;
++
+ 	max_mapped_addr = ar->msa.paddr + ar->msa.mem_size;
+ 	qmi->nr_mem_region = resp.mem_region_info_len;
+ 	for (i = 0; i < resp.mem_region_info_len; i++) {
+@@ -1112,6 +1171,8 @@ int ath10k_qmi_init(struct ath10k *ar, u32 msa_size)
+ 	spin_lock_init(&qmi->event_lock);
+ 	INIT_WORK(&qmi->event_work, ath10k_qmi_driver_event_work);
+ 
++	ath10k_qmi_early_msa_permissions(qmi);
++
+ 	ret = qmi_add_lookup(&qmi->qmi_hdl, QMI_SERVICE_ID_WLFW,
+ 			     WLFW_SERVICE_VERS_V01, 0);
+ 	if (ret)
+diff --git a/drivers/net/wireless/ath/ath10k/qmi.h b/drivers/net/wireless/ath/ath10k/qmi.h
+index 0816eb4e4..1ba43f542 100644
+--- a/drivers/net/wireless/ath/ath10k/qmi.h
++++ b/drivers/net/wireless/ath/ath10k/qmi.h
+@@ -107,6 +107,7 @@ struct ath10k_qmi {
+ 	char fw_build_timestamp[MAX_TIMESTAMP_LEN + 1];
+ 	struct ath10k_qmi_cal_data cal_data[MAX_NUM_CAL_V01];
+ 	bool msa_fixed_perm;
++	bool msa_early_perm;
+ 	bool no_msa_ready_indicator;
+ 	enum ath10k_qmi_state state;
+ };
+-- 
+2.56.1
+

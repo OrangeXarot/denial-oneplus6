@@ -1,5 +1,9 @@
 #!/bin/sh
 # OnePlus 6: start the modem DSP (it also runs Wi-Fi), then bring up Bluetooth.
+# Wi-Fi driver first: it gives its memory to the firmware when it loads (see
+# modprobe.d/enchilada-wifi.conf). Doing that with the modem running sometimes hangs the phone.
+modprobe ath10k_snoc
+for i in $(seq 25); do [ -e /sys/bus/platform/drivers/ath10k_snoc/18800000.wifi ] && break; sleep 0.2; done
 for r in /sys/class/remoteproc/*; do
 	[ "$(cat $r/name)" = 4080000.remoteproc ] && [ "$(cat $r/state)" = offline ] && echo start > $r/state
 done

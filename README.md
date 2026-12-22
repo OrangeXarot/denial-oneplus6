@@ -24,7 +24,6 @@ An unofficial port of [Denial Mobile](https://denialwm.org/) (Arch Linux ARM wit
 
 Measured by rebooting the phone automatically, over and over:
 
-- **Hang at boot:** 4 of 57 boots stopped about 11 seconds in. With Wi-Fi started later there were none in 47, so Wi-Fi start-up is the main suspect. That workaround is not in the package yet.
 - **Audio DSP crash:** if the audio DSP restarts, the microphone stays off until the next reboot.
 - **Display errors at boot:** a few boots in a hundred. Cause unknown.
 - **Incoming call not shown:** happens when the modem service starts late. Fixed by `phonewave-patches/0002`.
@@ -32,11 +31,13 @@ Measured by rebooting the phone automatically, over and over:
 
 Fixed: the microphone was dead in 8 of those 57 boots. The codec driver reported each microphone channel as enabled on three inputs, `alsactl` saved that, and restoring it at boot gave the bottom microphone the wrong channel. `kernel-patches/0018` fixes the driver, and the audio profile in this package avoids the problem on kernels without it.
 
+Fixed: 4 of those 57 boots hung about 11 seconds in. The Wi-Fi driver hands a piece of memory to the firmware with a secure call, and while the modem is running that call sometimes freezes the whole phone. Repeated in a loop with the modem running, it froze the phone after 16 to 22 rounds; with the modem off, 999 rounds passed. `kernel-patches/0019` hands the memory over before the modem starts; this package sets its option and the start order. The fix needs that kernel patch, and it is not yet confirmed over many normal boots.
+
 ## What is in here
 
 | Path | Contents |
 | --- | --- |
-| `kernel-patches/` | Patches for linux-perpetua, branch `perpetua/v7.3` at `5cdfaa548`. Apply in order: Bluetooth, CPU cluster, calls (`0003`-`0006`), cameras (`0007`-`0015`), vibration (`0016`-`0017`), microphone (`0018`) |
+| `kernel-patches/` | Patches for linux-perpetua, branch `perpetua/v7.3` at `5cdfaa548`. Apply in order: Bluetooth, CPU cluster, calls (`0003`-`0006`), cameras (`0007`-`0015`), vibration (`0016`-`0017`), microphone (`0018`), hang at boot (`0019`) |
 | `kernel-patches/fingerprint/` | The Goodix fingerprint sensor. Works, but is not ready for upstream |
 | `phonewave-patches/` | Fixes for [phonewave](https://github.com/denialwm/phonewave): dark camera previews and incoming calls |
 | `files/`, `PKGBUILD` | The device package: modem, audio, sensors, clock, cameras, fingerprint |
