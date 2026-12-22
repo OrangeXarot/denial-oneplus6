@@ -1,0 +1,19 @@
+#!/bin/sh
+# OnePlus 6: lay out the SLPI sensor configuration for hexagonrpcd@sdsp.
+# Denial's stock-sensors reads vendor from a "super" partition, which the OnePlus 6
+# (separate vendor_a/vendor_b) does not have. Use postmarketOS' copy of the stock files
+# (firmware-oneplus-sdm845) instead, in the layout stock-sensors makes.
+SRC=/usr/share/qcom/sdm845/OnePlus/oneplus6
+OUT=${1:-/run/hexagonrpcd}
+rm -rf "$OUT"
+mkdir -p -m 700 "$OUT"
+cp -a "$SRC/sensors" "$OUT/sensors"
+cp -a "$SRC/dsp" "$OUT/dsp"
+mkdir -p "$OUT/socinfo"
+cp /sys/devices/soc0/soc_id /sys/devices/soc0/revision "$OUT/socinfo/" 2>/dev/null
+# wait (up to 30 s) for the SLPI FastRPC node, as stock-sensors does
+i=0
+while [ ! -e /dev/fastrpc-sdsp ] && [ ! -e /dev/fastrpc-sdsp-secure ] && [ $i -lt 300 ]; do
+    sleep 0.1; i=$((i+1))
+done
+echo "enchilada-sensors: staged $SRC in $OUT"

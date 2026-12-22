@@ -1,0 +1,7 @@
+[Unit]
+Description=OnePlus 6: save the RTC offset periodically
+[Timer]
+OnBootSec=5min
+OnUnitActiveSec=1h
+[Install]
+WantedBy=timers.target

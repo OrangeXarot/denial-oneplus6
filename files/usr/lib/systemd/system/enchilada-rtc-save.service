@@ -1,0 +1,6 @@
+[Unit]
+Description=OnePlus 6: save the RTC offset after time synchronisation
+After=time-sync.target
+[Service]
+Type=oneshot
+ExecStart=/usr/lib/enchilada-port/enchilada-rtc save

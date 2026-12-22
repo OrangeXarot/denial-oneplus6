@@ -1,0 +1,62 @@
+From 0081bcb1d5e996f86dff24ed81468f91ab3fd674 Mon Sep 17 00:00:00 2001
+From: OnePlus 6 Denial port <enchilada-port@localhost>
+Date: Tue, 22 Dec 2026 21:38:17 +0100
+Subject: [PATCH 01/15] Bluetooth: hci_qca: acknowledge a wake while IBS is
+ disabled for setup
+
+The WCN3990 of the OnePlus 6 runs in-band sleep from its NVM right after
+HCI_RESET and sends HCI_IBS_WAKE_IND before it answers the next command.
+The driver ignores it while QCA_IBS_DISABLED is set for setup, so the
+controller waits for a WAKE_ACK that never comes and setup ends with
+"Failed to read device address (-110)" and no adapter.
+
+Acknowledge the wake during setup too, and keep ignoring it on boards
+without in-band sleep and while suspending.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ drivers/bluetooth/hci_qca.c | 19 +++++++++++--------
+ 1 file changed, 11 insertions(+), 8 deletions(-)
+
+diff --git a/drivers/bluetooth/hci_qca.c b/drivers/bluetooth/hci_qca.c
+index 032ce6822..e10ec0585 100644
+--- a/drivers/bluetooth/hci_qca.c
++++ b/drivers/bluetooth/hci_qca.c
+@@ -546,16 +546,15 @@ static void qca_wq_awake_rx(struct work_struct *work)
+ 
+ 	BT_DBG("hu %p wq awake rx", hu);
+ 
+-	if (test_bit(QCA_IBS_DISABLED, &qca->flags))
++	/* Acknowledge the controller's wake even while IBS is disabled for
++	 * setup: see device_want_to_wakeup().
++	 */
++	if (qca_no_ibs(hu))
+ 		return;
+ 
+ 	serial_clock_vote(HCI_IBS_RX_VOTE_CLOCK_ON, hu);
+ 
+ 	spin_lock_irqsave(&qca->hci_ibs_lock, flags);
+-	if (test_bit(QCA_IBS_DISABLED, &qca->flags)) {
+-		spin_unlock_irqrestore(&qca->hci_ibs_lock, flags);
+-		return;
+-	}
+ 	qca->rx_ibs_state = HCI_IBS_RX_AWAKE;
+ 
+ 	/* Always acknowledge device wake up,
+@@ -924,9 +923,13 @@ static void device_want_to_wakeup(struct hci_uart *hu)
+ 
+ 	qca->ibs_recv_wakes++;
+ 
+-	/* Don't wake the rx up when suspending or IBS disabled. */
+-	if (test_bit(QCA_SUSPENDING, &qca->flags) ||
+-	    test_bit(QCA_IBS_DISABLED, &qca->flags)) {
++	/*
++	 * Don't wake the rx up when suspending or on a board without in-band
++	 * sleep. While IBS is only disabled for setup, the controller may
++	 * already run it from its NVM (wcn3990 sleeps right after HCI_RESET)
++	 * and waits for the WAKE_ACK before it answers the next command.
++	 */
++	if (test_bit(QCA_SUSPENDING, &qca->flags) || qca_no_ibs(hu)) {
+ 		spin_unlock_irqrestore(&qca->hci_ibs_lock, flags);
+ 		return;
+ 	}

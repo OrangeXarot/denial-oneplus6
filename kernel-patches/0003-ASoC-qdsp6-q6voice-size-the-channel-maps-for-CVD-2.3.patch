@@ -1,0 +1,200 @@
+From 17689fe43061f67a50008c9ab32bd7a08d58b23c Mon Sep 17 00:00:00 2001
+From: OnePlus 6 Denial port <enchilada-port@localhost>
+Date: Tue, 22 Dec 2026 21:38:18 +0100
+Subject: [PATCH 03/15] ASoC: qdsp6: q6voice: size the channel maps for CVD 2.3
+
+The DSP refuses a vocproc parameter of a size it does not know. The
+channel maps at the end of the channel info, the media format and the MFC
+output format have 32 entries from CVD 2.4 on. The CVD 2.3 of the SDM845 has 8,
+as in the vendor kernel, and refuses the long ones.
+
+Send 8 entries to a CVD older than 2.4. An unknown version keeps the long
+layout.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ sound/soc/qcom/qdsp6/q6cvp.c   | 37 ++++++++++++++++++++++------------
+ sound/soc/qcom/qdsp6/q6cvp.h   |  7 ++++---
+ sound/soc/qcom/qdsp6/q6voice.c |  9 ++++++---
+ 3 files changed, 34 insertions(+), 19 deletions(-)
+
+diff --git a/sound/soc/qcom/qdsp6/q6cvp.c b/sound/soc/qcom/qdsp6/q6cvp.c
+index 583960d84..9b451e8da 100644
+--- a/sound/soc/qcom/qdsp6/q6cvp.c
++++ b/sound/soc/qcom/qdsp6/q6cvp.c
+@@ -35,6 +35,11 @@
+ 
+ #define PCM_CHANNEL_L		1
+ #define PCM_CHANNEL_R		2
++/*
++ * Length of the channel maps, the last member of the parameters below. The DSP
++ * refuses a parameter of another size: CVD 2.3 (SDM845) has 8, CVD 2.4 has 32.
++ */
++#define VSS_NUM_CHANNELS_V2_3	8
+ #define VSS_NUM_CHANNELS_MAX	32
+ 
+ struct vss_ivocproc_cmd_create_full_control_session {
+@@ -163,7 +168,7 @@ int q6cvp_set_dev_channels(struct q6voice_session *cvp, u16 tx_channels)
+ }
+ 
+ static int q6cvp_send_channel_info(struct q6voice_session *cvp, u32 param_id,
+-				   const struct q6voice_port *port)
++				   const struct q6voice_port *port, unsigned int map_len)
+ {
+ 	struct vss_param_vocproc_dev_channel_info info = {
+ 		.num_channels = port->channels,
+@@ -172,15 +177,17 @@ static int q6cvp_send_channel_info(struct q6voice_session *cvp, u32 param_id,
+ 		.channel_mapping = { PCM_CHANNEL_L },
+ 	};
+ 
+-	return q6cvp_set_param(cvp, VSS_MODULE_CVD_GENERIC, param_id, &info, sizeof(info));
++	return q6cvp_set_param(cvp, VSS_MODULE_CVD_GENERIC, param_id, &info,
++			       offsetof(typeof(info), channel_mapping[map_len]));
+ }
+ 
+ int q6cvp_set_channel_info(struct q6voice_session *cvp, const struct q6voice_port *tx,
+-			   const struct q6voice_port *rx)
++			   const struct q6voice_port *rx, bool wide_map)
+ {
++	unsigned int map_len = wide_map ? VSS_NUM_CHANNELS_MAX : VSS_NUM_CHANNELS_V2_3;
+ 	int ret;
+ 
+-	ret = q6cvp_send_channel_info(cvp, VSS_PARAM_VOCPROC_RX_CHANNEL_INFO, rx);
++	ret = q6cvp_send_channel_info(cvp, VSS_PARAM_VOCPROC_RX_CHANNEL_INFO, rx, map_len);
+ 	if (ret)
+ 		return ret;
+ 
+@@ -191,16 +198,16 @@ int q6cvp_set_channel_info(struct q6voice_session *cvp, const struct q6voice_por
+ 	 * call has its uplink.
+ 	 */
+ 	if (tx->channels == 1) {
+-		ret = q6cvp_send_channel_info(cvp, VSS_PARAM_VOCPROC_TX_CHANNEL_INFO, tx);
++		ret = q6cvp_send_channel_info(cvp, VSS_PARAM_VOCPROC_TX_CHANNEL_INFO, tx, map_len);
+ 		if (ret)
+ 			return ret;
+ 	}
+ 
+-	return q6cvp_send_channel_info(cvp, VSS_PARAM_VOCPROC_EC_REF_CHANNEL_INFO, rx);
++	return q6cvp_send_channel_info(cvp, VSS_PARAM_VOCPROC_EC_REF_CHANNEL_INFO, rx, map_len);
+ }
+ 
+ static int q6cvp_send_media_format(struct q6voice_session *cvp, u32 param_id,
+-				   const struct q6voice_port *port)
++				   const struct q6voice_port *port, unsigned int map_len)
+ {
+ 	struct vss_param_endpoint_media_format_info info = {
+ 		.port_id = port->port_id,
+@@ -210,19 +217,21 @@ static int q6cvp_send_media_format(struct q6voice_session *cvp, u32 param_id,
+ 		.channel_mapping = { PCM_CHANNEL_L },
+ 	};
+ 
+-	return q6cvp_set_param(cvp, VSS_MODULE_CVD_GENERIC, param_id, &info, sizeof(info));
++	return q6cvp_set_param(cvp, VSS_MODULE_CVD_GENERIC, param_id, &info,
++			       offsetof(typeof(info), channel_mapping[map_len]));
+ }
+ 
+ int q6cvp_set_media_format(struct q6voice_session *cvp, const struct q6voice_port *tx,
+-			   const struct q6voice_port *rx)
++			   const struct q6voice_port *rx, bool wide_map)
+ {
++	unsigned int map_len = wide_map ? VSS_NUM_CHANNELS_MAX : VSS_NUM_CHANNELS_V2_3;
+ 	int ret;
+ 
+-	ret = q6cvp_send_media_format(cvp, VSS_PARAM_RX_PORT_ENDPOINT_MEDIA_INFO, rx);
++	ret = q6cvp_send_media_format(cvp, VSS_PARAM_RX_PORT_ENDPOINT_MEDIA_INFO, rx, map_len);
+ 	if (ret)
+ 		return ret;
+ 
+-	return q6cvp_send_media_format(cvp, VSS_PARAM_TX_PORT_ENDPOINT_MEDIA_INFO, tx);
++	return q6cvp_send_media_format(cvp, VSS_PARAM_TX_PORT_ENDPOINT_MEDIA_INFO, tx, map_len);
+ }
+ 
+ /* Spread the vocproc's mono RX output over both channels, at a Q14 gain */
+@@ -241,8 +250,10 @@ int q6cvp_set_rx_gain(struct q6voice_session *cvp, const struct q6voice_port *rx
+ }
+ 
+ /* The vocproc's RX output is mono: spread it over both channels of the port */
+-int q6cvp_set_rx_mfc(struct q6voice_session *cvp, const struct q6voice_port *rx, u16 gain)
++int q6cvp_set_rx_mfc(struct q6voice_session *cvp, const struct q6voice_port *rx, u16 gain,
++		     bool wide_map)
+ {
++	unsigned int map_len = wide_map ? VSS_NUM_CHANNELS_MAX : VSS_NUM_CHANNELS_V2_3;
+ 	struct vss_param_mfc_config_info mfc = {
+ 		.sample_rate = rx->rate,
+ 		.bits_per_sample = 16,
+@@ -257,7 +268,7 @@ int q6cvp_set_rx_mfc(struct q6voice_session *cvp, const struct q6voice_port *rx,
+ 
+ 	return q6cvp_set_param(cvp, AUDPROC_MODULE_ID_MFC,
+ 			       AUDPROC_PARAM_ID_MFC_OUTPUT_MEDIA_FORMAT,
+-			       &mfc, sizeof(mfc));
++			       &mfc, offsetof(typeof(mfc), channel_type[map_len]));
+ }
+ 
+ static int q6cvp_send_simple(struct q6voice_session *cvp, u32 opcode)
+diff --git a/sound/soc/qcom/qdsp6/q6cvp.h b/sound/soc/qcom/qdsp6/q6cvp.h
+index bb155348b..a08524051 100644
+--- a/sound/soc/qcom/qdsp6/q6cvp.h
++++ b/sound/soc/qcom/qdsp6/q6cvp.h
+@@ -15,10 +15,11 @@ struct q6voice_session *q6cvp_session_create(enum q6voice_path_type path, bool v
+ 					     u32 tx_topology, u32 rx_topology);
+ int q6cvp_set_dev_channels(struct q6voice_session *cvp, u16 tx_channels);
+ int q6cvp_set_channel_info(struct q6voice_session *cvp, const struct q6voice_port *tx,
+-			   const struct q6voice_port *rx);
++			   const struct q6voice_port *rx, bool wide_map);
+ int q6cvp_set_media_format(struct q6voice_session *cvp, const struct q6voice_port *tx,
+-			   const struct q6voice_port *rx);
+-int q6cvp_set_rx_mfc(struct q6voice_session *cvp, const struct q6voice_port *rx, u16 gain);
++			   const struct q6voice_port *rx, bool wide_map);
++int q6cvp_set_rx_mfc(struct q6voice_session *cvp, const struct q6voice_port *rx, u16 gain,
++		     bool wide_map);
+ int q6cvp_set_rx_gain(struct q6voice_session *cvp, const struct q6voice_port *rx, u16 gain);
+ int q6cvp_topology_commit(struct q6voice_session *cvp);
+ int q6cvp_enable(struct q6voice_session *cvp, bool enable);
+diff --git a/sound/soc/qcom/qdsp6/q6voice.c b/sound/soc/qcom/qdsp6/q6voice.c
+index 7a67183d4..7543002ce 100644
+--- a/sound/soc/qcom/qdsp6/q6voice.c
++++ b/sound/soc/qcom/qdsp6/q6voice.c
+@@ -87,6 +87,7 @@ static int q6voice_path_start(struct q6voice_path *p)
+ 	struct q6core_svc_api_info cvp_api = {};
+ 	unsigned int major = 0, minor = 0, cvd;
+ 	struct q6voice_session *mvm, *cvs, *cvp;
++	bool wide_map;
+ 	int ret, i;
+ 
+ 	dev_dbg(p->dev, "tx port %#x %uch %u bits, rx port %#x %uch %u bits\n",
+@@ -99,6 +100,8 @@ static int q6voice_path_start(struct q6voice_path *p)
+ 	if (q6voice_common_get_version(mvm, &major, &minor))
+ 		dev_warn(p->dev, "unknown CVD version\n");
+ 	cvd = CVD_VERSION(major, minor);
++	/* An unknown version keeps the newer layout */
++	wide_map = !cvd || cvd >= CVD_VERSION(2, 4);
+ 
+ 	cvs = q6cvs_session_create(p->type);
+ 	if (IS_ERR(cvs)) {
+@@ -119,7 +122,7 @@ static int q6voice_path_start(struct q6voice_path *p)
+ 	dev_info(p->dev, "CVP API version %u\n", cvp_api.api_version);
+ 
+ 	if (cvp_api.api_version >= 2)
+-		ret = q6cvp_set_channel_info(cvp, tx, rx);
++		ret = q6cvp_set_channel_info(cvp, tx, rx, wide_map);
+ 	else if (cvd >= CVD_VERSION(2, 2))
+ 		ret = q6cvp_set_dev_channels(cvp, tx->channels);
+ 	else
+@@ -128,7 +131,7 @@ static int q6voice_path_start(struct q6voice_path *p)
+ 		goto err_cvp;
+ 
+ 	if (cvd >= CVD_VERSION(2, 3)) {
+-		ret = q6cvp_set_media_format(cvp, tx, rx);
++		ret = q6cvp_set_media_format(cvp, tx, rx, wide_map);
+ 		if (ret)
+ 			goto err_cvp;
+ 	}
+@@ -141,7 +144,7 @@ static int q6voice_path_start(struct q6voice_path *p)
+ 
+ 	p->rx_mixer = false;
+ 	if (rx->channels > 1 && cvp_api.api_version >= 2) {
+-		if (q6cvp_set_rx_mfc(cvp, rx, q6voice_volume_q14[p->volume]))
++		if (q6cvp_set_rx_mfc(cvp, rx, q6voice_volume_q14[p->volume], wide_map))
+ 			dev_warn(p->dev, "failed to configure the RX channel mixer\n");
+ 		else
+ 			p->rx_mixer = true;

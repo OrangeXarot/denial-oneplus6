@@ -1,0 +1,20 @@
+# Denial and Settings ask the PIN of a reader that wants it proven through
+# worker.sock. The GF5288 does: its worker takes phonewave-gatekeeper's token
+# from Denial's enrollment broker. This socket serves the same software
+# provider there, so the PIN keeps its record and handle.
+[Unit]
+Description=PIN requests for the phone's user (GF5288 enrollment)
+ConditionPathExists=/usr/lib/phonewave-gatekeeper/phonewave-gatekeeper-worker
+
+[Socket]
+ListenStream=/run/gatekeeper/worker.sock
+DirectoryMode=0755
+SocketUser=root
+SocketGroup=gatekeeper
+SocketMode=0660
+Accept=yes
+MaxConnections=4
+RemoveOnStop=yes
+
+[Install]
+WantedBy=sockets.target

@@ -1,0 +1,2 @@
+# OnePlus 6: let systemd see /dev/rtc0 so enchilada-rtc.service can wait for it
+ACTION=="add", SUBSYSTEM=="rtc", KERNEL=="rtc0", TAG+="systemd"

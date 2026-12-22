@@ -1,0 +1,15 @@
+# enchilada: power key toggles the boot splash and the boot messages.
+[Unit]
+Description=Toggle boot messages with the power key during the splash
+DefaultDependencies=no
+After=plymouth-start.service
+Requires=plymouth-start.service
+Before=plymouth-quit.service plymouth-quit-wait.service
+ConditionKernelCommandLine=splash
+
+[Service]
+Type=simple
+ExecStart=/usr/lib/enchilada-port/plymouth-powerkey
+
+[Install]
+WantedBy=sysinit.target

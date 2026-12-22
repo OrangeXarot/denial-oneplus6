@@ -1,0 +1,55 @@
+From 61701f9a02f30d72287c2fe435352e3a5c16c84a Mon Sep 17 00:00:00 2001
+From: OnePlus 6 Denial port <enchilada-port@localhost>
+Date: Tue, 22 Dec 2026 21:38:19 +0100
+Subject: [PATCH 13/15] media: i2c: imx371, imx376: default to a digital gain
+ of 1
+
+The gain registers have 256 for 1x, as on the IMX519 and IMX355, and the
+drivers' own tables write that. The control then starts at 1024, so the
+sensors always multiply by 4: raw frames use only every fourth code, 8 of
+the 10 bits, and light clips at a quarter of the range. Measured on a
+OnePlus 6: 29.3 codes over black at the default, 7.4 at 256.
+
+Default to 256 and do not allow less. Users that relied on the hidden gain
+get frames four times darker at the same exposure and analogue gain.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ drivers/media/i2c/imx371.c | 6 +++---
+ drivers/media/i2c/imx376.c | 6 +++---
+ 2 files changed, 6 insertions(+), 6 deletions(-)
+
+diff --git a/drivers/media/i2c/imx371.c b/drivers/media/i2c/imx371.c
+index 8229c1af0..a97440c6c 100644
+--- a/drivers/media/i2c/imx371.c
++++ b/drivers/media/i2c/imx371.c
+@@ -51,9 +51,9 @@
+ #define IMX371_REG_R_DIGITAL_GAIN	CCI_REG16(0x0210)
+ #define IMX371_REG_B_DIGITAL_GAIN	CCI_REG16(0x0212)
+ #define IMX371_REG_GB_DIGITAL_GAIN	CCI_REG16(0x0214)
+-#define IMX371_DGTL_GAIN_MIN		0
+-#define IMX371_DGTL_GAIN_MAX		4096	/* Max = 0xFFF */
+-#define IMX371_DGTL_GAIN_DEFAULT	1024
++#define IMX371_DGTL_GAIN_MIN		256	/* 1x */
++#define IMX371_DGTL_GAIN_MAX		4095
++#define IMX371_DGTL_GAIN_DEFAULT	256
+ #define IMX371_DGTL_GAIN_STEP		1
+ 
+ /* HDR control */
+diff --git a/drivers/media/i2c/imx376.c b/drivers/media/i2c/imx376.c
+index 21d539878..b3404fb11 100644
+--- a/drivers/media/i2c/imx376.c
++++ b/drivers/media/i2c/imx376.c
+@@ -51,9 +51,9 @@
+ #define IMX376_REG_R_DIGITAL_GAIN	CCI_REG16(0x0210)
+ #define IMX376_REG_B_DIGITAL_GAIN	CCI_REG16(0x0212)
+ #define IMX376_REG_GB_DIGITAL_GAIN	CCI_REG16(0x0214)
+-#define IMX376_DGTL_GAIN_MIN		0
+-#define IMX376_DGTL_GAIN_MAX		4096	/* Max = 0xFFF */
+-#define IMX376_DGTL_GAIN_DEFAULT	1024
++#define IMX376_DGTL_GAIN_MIN		256	/* 1x */
++#define IMX376_DGTL_GAIN_MAX		4095
++#define IMX376_DGTL_GAIN_DEFAULT	256
+ #define IMX376_DGTL_GAIN_STEP		1
+ 
+ /* HDR control */

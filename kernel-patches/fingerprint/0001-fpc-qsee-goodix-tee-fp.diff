@@ -1,0 +1,923 @@
+diff --git a/drivers/firmware/qcom/qcom_scm.c b/drivers/firmware/qcom/qcom_scm.c
+index ced28a3b1..b39e2b074 100644
+--- a/drivers/firmware/qcom/qcom_scm.c
++++ b/drivers/firmware/qcom/qcom_scm.c
+@@ -118,6 +118,7 @@ enum qcom_scm_qseecom_tz_svc {
+ enum qcom_scm_qseecom_tz_cmd_app {
+ 	QSEECOM_TZ_CMD_APP_SEND			= 1,
+ 	QSEECOM_TZ_CMD_APP_LOOKUP		= 3,
++	QSEECOM_TZ_CMD_APP_SEND_WHITELIST	= 6,
+ };
+ 
+ enum qcom_scm_qseecom_tz_cmd_listener {
+@@ -131,6 +132,7 @@ enum qcom_scm_qseecom_tz_cmd_listener {
+ enum qcom_scm_qseecom_tz_cmd_app_mgr {
+ 	QSEECOM_TZ_CMD_APP_START		= 1,
+ 	QSEECOM_TZ_CMD_APP_SHUTDOWN		= 2,
++	QSEECOM_TZ_CMD_LOAD_SERVICES		= 7,
+ };
+ 
+ enum qcom_scm_qseecom_tz_cmd_info {
+@@ -2474,6 +2476,89 @@ int qcom_scm_qseecom_app_send_cb(u32 app_id, void *req, size_t req_size,
+ }
+ EXPORT_SYMBOL_GPL(qcom_scm_qseecom_app_send_cb);
+ 
++/*
++ * Local (enchilada): a raw app send with caller-owned physical buffers, for
++ * TZs that check them against the qseecom heap. @cmd 1 is the plain send
++ * (5 args); @cmd 6 is msm-4.9's send with a whitelist table (7 args).
++ */
++int qcom_scm_qseecom_app_send_phys(u32 cmd, u32 app_id, phys_addr_t req,
++				   size_t req_size, phys_addr_t rsp,
++				   size_t rsp_size, phys_addr_t table,
++				   size_t table_size,
++				   qcom_scm_qseecom_listener_cb cb, void *ctx)
++{
++	struct qcom_scm_qseecom_resp res = {};
++	struct qcom_scm_desc desc = {};
++	int status;
++
++	desc.owner = QSEECOM_TZ_OWNER_TZ_APPS;
++	desc.svc = QSEECOM_TZ_SVC_APP_ID_PLACEHOLDER;
++	desc.cmd = cmd;
++	desc.args[0] = app_id;
++	desc.args[1] = req;
++	desc.args[2] = req_size;
++	desc.args[3] = rsp;
++	desc.args[4] = rsp_size;
++	if (table) {
++		desc.arginfo = QCOM_SCM_ARGS(7, QCOM_SCM_VAL, QCOM_SCM_RW,
++					     QCOM_SCM_VAL, QCOM_SCM_RW,
++					     QCOM_SCM_VAL, QCOM_SCM_RW,
++					     QCOM_SCM_VAL);
++		desc.args[5] = table;
++		desc.args[6] = table_size;
++	} else {
++		desc.arginfo = QCOM_SCM_ARGS(5, QCOM_SCM_VAL, QCOM_SCM_RW,
++					     QCOM_SCM_VAL, QCOM_SCM_RW,
++					     QCOM_SCM_VAL);
++	}
++
++	status = qcom_scm_clk_enable();
++	if (status)
++		return status;
++	status = qcom_scm_bw_enable();
++	if (status) {
++		qcom_scm_clk_disable();
++		return status;
++	}
++	mutex_lock(&qcom_scm_qseecom_send_lock);
++	status = qcom_scm_qseecom_call_listeners(&desc, &res, cb, ctx);
++	mutex_unlock(&qcom_scm_qseecom_send_lock);
++	qcom_scm_bw_disable();
++	qcom_scm_clk_disable();
++	if (!status && res.result != QSEECOM_RESULT_SUCCESS) {
++		dev_err(__scm->dev, "qseecom: send cmd %u: result %#llx type %#llx data %#llx\n",
++			cmd, res.result, res.resp_type, res.data);
++		status = -EIO;
++	}
++	return status;
++}
++EXPORT_SYMBOL_GPL(qcom_scm_qseecom_app_send_phys);
++
++/* Local (enchilada): register a listener whose buffer the caller placed. */
++int qcom_scm_qseecom_listener_register_phys(u32 listener_id, phys_addr_t buf,
++					    size_t size)
++{
++	struct qcom_scm_qseecom_resp res = {};
++	struct qcom_scm_desc desc = {};
++	int status;
++
++	desc.owner = QSEECOM_TZ_OWNER_QSEE_OS;
++	desc.svc = QSEECOM_TZ_SVC_LISTENER;
++	desc.cmd = QSEECOM_TZ_CMD_LISTENER_REGISTER;
++	desc.arginfo = QCOM_SCM_ARGS(3, QCOM_SCM_VAL, QCOM_SCM_RW, QCOM_SCM_VAL);
++	desc.args[0] = listener_id;
++	desc.args[1] = buf;
++	desc.args[2] = size;
++
++	mutex_lock(&qcom_scm_qseecom_send_lock);
++	status = qcom_scm_qseecom_call_raw(&desc, &res);
++	mutex_unlock(&qcom_scm_qseecom_send_lock);
++	if (!status && res.result != QSEECOM_RESULT_SUCCESS)
++		status = -EIO;
++	return status;
++}
++EXPORT_SYMBOL_GPL(qcom_scm_qseecom_listener_register_phys);
++
+ /**
+  * qcom_scm_qseecom_app_send() - Send to and receive data from a given QSEE app.
+  * @app_id:   The ID of the target app.
+@@ -2522,8 +2607,17 @@ EXPORT_SYMBOL_GPL(qcom_scm_qseecom_app_send);
+  *
+  * Return: zero on success, -EIO if the secure world refused it.
+  */
+-int qcom_scm_qseecom_app_start(const void *img, size_t mdt_len, size_t img_len,
+-			       u32 *app_id, qcom_scm_qseecom_listener_cb cb, void *ctx)
++/*
++ * Local (enchilada): offset of app/service images in the qseecom region.
++ * The default puts them at 0x8ac00000, 4 MiB aligned: the Sargo (sdm670)
++ * QSEECOM work found TZ wants app images at a 4 MiB aligned address.
++ */
++static unsigned long qseecom_img_off = SZ_1M;
++module_param(qseecom_img_off, ulong, 0644);
++
++static int qcom_scm_qseecom_image_call(u32 cmd, const void *img, size_t mdt_len,
++				       size_t img_len, u32 *app_id,
++				       qcom_scm_qseecom_listener_cb cb, void *ctx)
+ {
+ 	struct qcom_scm_qseecom_resp res = {};
+ 	struct qcom_scm_desc desc = {};
+@@ -2534,20 +2628,39 @@ int qcom_scm_qseecom_app_start(const void *img, size_t mdt_len, size_t img_len,
+ 	if (!img_len || mdt_len > img_len)
+ 		return -EINVAL;
+ 
+-	buf = qcom_tzmem_alloc(__scm->mempool, ALIGN(img_len, SZ_4M), GFP_KERNEL);
+-	if (!buf)
+-		return -ENOMEM;
+-	memcpy(buf, img, img_len);
+-	phys = qcom_tzmem_to_phys(buf);
+-	if (phys > U32_MAX || !IS_ALIGNED(phys, SZ_4M)) {
+-		dev_err(__scm->dev, "qseecom: image is not 4 MiB aligned (%pa)\n", &phys);
+-		qcom_tzmem_free(buf);
++	/*
++	 * Local (enchilada): no SCM pool in the heap; copy the image to the
++	 * start of the qseecom reserved region (downstream ION heap 27), which
++	 * TZ checks app images against, and hand it that address.
++	 */
++	{
++		struct device_node *np = of_find_node_by_name(NULL, "qseecom");
++		struct reserved_mem *rmem = np ? of_reserved_mem_lookup(np) : NULL;
++
++		of_node_put(np);
++		if (!rmem || qseecom_img_off + img_len > rmem->size)
++			return -ENOMEM;
++		buf = memremap(rmem->base + qseecom_img_off, ALIGN(img_len, PAGE_SIZE), MEMREMAP_WC);
++		if (!buf)
++			return -ENOMEM;
++		memcpy(buf, img, img_len);
++		wmb();
++		phys = rmem->base + qseecom_img_off;
++		dev_info(__scm->dev, "qseecom: image cmd %u at %pa\n", cmd, &phys);
++	}
++	/*
++	 * Local (enchilada): downstream sdm845 hands TZ 4 KiB aligned ION
++	 * buffers from its fixed qseecom region, which is not 4 MiB aligned.
++	 */
++	if (phys > U32_MAX || !IS_ALIGNED(phys, SZ_4K)) {
++		dev_err(__scm->dev, "qseecom: image is not 4 KiB aligned (%pa)\n", &phys);
++		memunmap(buf);
+ 		return -ENOMEM;
+ 	}
+ 
+ 	desc.owner = QSEECOM_TZ_OWNER_QSEE_OS;
+ 	desc.svc = QSEECOM_TZ_SVC_APP_MGR;
+-	desc.cmd = QSEECOM_TZ_CMD_APP_START;
++	desc.cmd = cmd;
+ 	desc.arginfo = QCOM_SCM_ARGS(3);
+ 	desc.args[0] = mdt_len;
+ 	desc.args[1] = img_len;
+@@ -2569,19 +2682,83 @@ int qcom_scm_qseecom_app_start(const void *img, size_t mdt_len, size_t img_len,
+ 	qcom_scm_bw_disable();
+ 	qcom_scm_clk_disable();
+ out_free:
+-	qcom_tzmem_free(buf);
++	memunmap(buf);
+ 	if (ret)
+ 		return ret;
+ 	if (res.result != QSEECOM_RESULT_SUCCESS) {
+-		dev_err(__scm->dev, "qseecom: app refused (result %#llx type %#llx data %#llx)\n",
+-			res.result, res.resp_type, res.data);
++		dev_err(__scm->dev, "qseecom: image cmd %u refused (result %#llx type %#llx data %#llx)\n",
++			cmd, res.result, res.resp_type, res.data);
+ 		return -EIO;
+ 	}
+-	*app_id = res.data;
++	if (app_id)
++		*app_id = res.data;
+ 	return 0;
+ }
++
++int qcom_scm_qseecom_app_start(const void *img, size_t mdt_len, size_t img_len,
++			       u32 *app_id, qcom_scm_qseecom_listener_cb cb, void *ctx)
++{
++	return qcom_scm_qseecom_image_call(QSEECOM_TZ_CMD_APP_START, img, mdt_len,
++					   img_len, app_id, cb, ctx);
++}
+ EXPORT_SYMBOL_GPL(qcom_scm_qseecom_app_start);
+ 
++/**
++ * qcom_scm_qseecom_load_services() - Load a QSEE services image (cmnlib,
++ * cmnlib64) that applications link against, as downstream qseecom does before
++ * the first application on QSEE versions above 0.
++ */
++int qcom_scm_qseecom_load_services(u32 cmd, const void *img, size_t mdt_len,
++				   size_t img_len)
++{
++	return qcom_scm_qseecom_image_call(cmd ?: QSEECOM_TZ_CMD_LOAD_SERVICES, img,
++					   mdt_len, img_len, NULL, NULL, NULL);
++}
++
++/*
++ * Local (enchilada): a raw QSEE OS call with up to four value arguments, for
++ * probing the app manager (log buffer, region notification, services image).
++ */
++int qcom_scm_qseecom_raw_info(u32 owner, u32 svc, u32 cmd, u32 arginfo,
++			      u32 nargs, const u64 *args, u64 *result,
++			      u64 *resp_type, u64 *data);
++int qcom_scm_qseecom_raw(u32 svc, u32 cmd, u32 nargs, const u64 *args,
++			 u64 *result, u64 *resp_type, u64 *data)
++{
++	return qcom_scm_qseecom_raw_info(QSEECOM_TZ_OWNER_QSEE_OS, svc, cmd,
++					 QCOM_SCM_ARGS(nargs), nargs, args,
++					 result, resp_type, data);
++}
++EXPORT_SYMBOL_GPL(qcom_scm_qseecom_raw);
++
++/* Local (enchilada): as above, with the owner and arginfo given. */
++int qcom_scm_qseecom_raw_info(u32 owner, u32 svc, u32 cmd, u32 arginfo,
++			      u32 nargs, const u64 *args, u64 *result,
++			      u64 *resp_type, u64 *data)
++{
++	struct qcom_scm_qseecom_resp res = {};
++	struct qcom_scm_desc desc = {};
++	int status;
++
++	if (nargs > 4)
++		return -EINVAL;
++	desc.owner = owner;
++	desc.svc = svc;
++	desc.cmd = cmd;
++	desc.arginfo = arginfo;
++	for (u32 i = 0; i < nargs; i++)
++		desc.args[i] = args[i];
++	mutex_lock(&qcom_scm_qseecom_send_lock);
++	status = qcom_scm_qseecom_call_raw(&desc, &res);
++	mutex_unlock(&qcom_scm_qseecom_send_lock);
++	*result = res.result;
++	*resp_type = res.resp_type;
++	*data = res.data;
++	return status;
++}
++EXPORT_SYMBOL_GPL(qcom_scm_qseecom_raw_info);
++EXPORT_SYMBOL_GPL(qcom_scm_qseecom_load_services);
++
+ /**
+  * qcom_scm_qseecom_app_shutdown() - Stop a QSEE trusted application started
+  * with qcom_scm_qseecom_app_start().
+diff --git a/drivers/misc/fpc-qsee.c b/drivers/misc/fpc-qsee.c
+index abb04db8f..7c9147a7e 100644
+--- a/drivers/misc/fpc-qsee.c
++++ b/drivers/misc/fpc-qsee.c
+@@ -14,6 +14,7 @@
+  */
+ #include <linux/atomic.h>
+ #include <linux/completion.h>
++#include <linux/delay.h>
+ #include <linux/firmware.h>
+ #include <linux/fs.h>
+ #include <linux/gpio/consumer.h>
+@@ -22,6 +23,9 @@
+ #include <linux/module.h>
+ #include <linux/mutex.h>
+ #include <linux/of.h>
++#include <linux/of_reserved_mem.h>
++#include <linux/io.h>
++#include <linux/sizes.h>
+ #include <linux/platform_device.h>
+ #include <linux/poll.h>
+ #include <linux/regulator/consumer.h>
+@@ -34,6 +38,24 @@
+ 
+ #include <uapi/linux/fpc_qsee.h>
+ 
++/* Local (enchilada) experiments: SMC app-send command and whitelist table. */
++static char *fw_override;
++module_param_named(fw, fw_override, charp, 0444);
++static unsigned int send_cmd = 6;
++module_param(send_cmd, uint, 0644);
++static bool use_table = true;
++module_param(use_table, bool, 0644);
++static bool load_svc = true;
++module_param(load_svc, bool, 0644);
++static bool region_notify = true;
++module_param(region_notify, bool, 0644);
++static bool release_reset = true;
++module_param(release_reset, bool, 0644);
++static unsigned int svc_cmd = 7;
++module_param(svc_cmd, uint, 0644);
++static unsigned int tbl_flags = 0x80000000;
++module_param(tbl_flags, uint, 0644);
++
+ #define FPC_TA_NAME		"fpctzappfingerprint"
+ /*
+  * The application uses two of the vendor's host services: the plain file
+@@ -46,9 +68,20 @@
+ #define FPC_FS_LISTENER_SIZE	FPC_QSEE_LISTENER_SIZE
+ #define FPC_GPFS_LISTENER_ID	0x7000
+ #define FPC_GPFS_LISTENER_SIZE	(504 * 1024)
+-#define FPC_LISTENER_SLOTS	2
++#define FPC_LISTENER_SLOTS	5
++/*
++ * Local probe: ids qseecomd registers on Android (time, RPMB, SSD). The
++ * driver only logs and forwards them; the userspace service answers each
++ * with an error, so nothing is ever written through them.
++ */
++static const u32 fpc_probe_ids[] = { 0xb, 0x2000, 0x3000 };
++#define FPC_PROBE_LISTENER_SIZE	(20 * 1024)
+ #define FPC_LISTENER_MAX_SIZE	FPC_GPFS_LISTENER_SIZE
+ #define FPC_TRANSFER_SIZE	64
++#define FPC_REQ_OFF		FPC_QSEE_RAW_PAYLOAD
++#define FPC_RSP_OFF		(FPC_REQ_OFF + SZ_4K)
++#define FPC_TBL_OFF		(FPC_RSP_OFF + SZ_4K)
++#define FPC_SH_SIZE		(FPC_TBL_OFF + SZ_4K)
+ #define FPC_TIMEOUT_MS		2000
+ 
+ struct fpc_qsee {
+@@ -66,6 +99,8 @@ struct fpc_qsee {
+ 	u32 *req;
+ 	u32 *rsp;
+ 	u32 *sh;
++	phys_addr_t sh_phys;	/* local: sh, req, rsp, tbl in the qseecom heap */
++	u32 *tbl;
+ 
+ 	wait_queue_head_t irq_wq;
+ 	bool irq_seen;
+@@ -92,6 +127,8 @@ struct fpc_qsee {
+ 
+ 	u32 app_id;
+ 	bool started;
++	bool plain;		/* local: APP_SEND, no whitelist table */
++	struct gpio_desc *enable;
+ };
+ 
+ static int fpc_cmd_open(struct inode *inode, struct file *file)
+@@ -108,7 +145,8 @@ static int fpc_cmd_release(struct inode *inode, struct file *file)
+ 	struct fpc_qsee *d = file->private_data;
+ 
+ 	/* Leave the sensor held in reset; the next operation releases it. */
+-	gpiod_set_value_cansleep(d->reset, 1);
++	if (!d->plain)
++		gpiod_set_value_cansleep(d->reset, 1);
+ 	if (atomic_dec_and_test(&d->open_count))
+ 		wake_up_all(&d->open_wq);
+ 	return 0;
+@@ -130,16 +168,27 @@ static int fpc_transfer(struct fpc_qsee *d, const void *in, size_t in_len, void
+ 	memset(d->rsp, 0, FPC_TRANSFER_SIZE);
+ 	memset(d->sh, 0, FPC_QSEE_PAGE_SIZE);
+ 	memcpy(d->sh, in, in_len);
+-	phys = qcom_tzmem_to_phys(d->sh);
++	phys = d->sh_phys;
+ 	if (phys > U32_MAX) {
+ 		mutex_unlock(&d->cmd_lock);
+ 		return -EINVAL;
+ 	}
+ 	d->req[0] = FPC_QSEE_PAGE_SIZE;
+ 	d->req[1] = (u32)phys;
+-	ret = qcom_scm_qseecom_app_send_cb(d->app_id, d->req, FPC_TRANSFER_SIZE,
+-					   d->rsp, FPC_TRANSFER_SIZE,
+-					   fpc_listener_serve, d);
++	memset(d->tbl, 0, 32);
++	d->tbl[0] = tbl_flags | 4;	/* msm-4.9: bit 31 = single buffer */
++	d->tbl[1] = FPC_QSEE_PAGE_SIZE;
++	wmb();
++	ret = qcom_scm_qseecom_app_send_phys(send_cmd, d->app_id,
++					     d->sh_phys + FPC_REQ_OFF,
++					     FPC_TRANSFER_SIZE,
++					     d->sh_phys + FPC_RSP_OFF,
++					     FPC_TRANSFER_SIZE,
++					     use_table ? d->sh_phys + FPC_TBL_OFF : 0,
++					     32, fpc_listener_serve, d);
++	dev_dbg(d->dev, "transfer: ret %d rsp %08x %08x %08x %08x sh %08x %08x %08x %08x\n",
++		 ret, d->rsp[0], d->rsp[1], d->rsp[2], d->rsp[3],
++		 d->sh[0], d->sh[1], d->sh[2], d->sh[3]);
+ 	if (!ret)
+ 		memcpy(out, d->sh, out_len);
+ 	mutex_unlock(&d->cmd_lock);
+@@ -161,6 +210,132 @@ static void fpc_build_info(struct fpc_qsee *d)
+ 	kfree(page);
+ }
+ 
++/*
++ * Local (enchilada) keymaster64 transfer, pad == 2: the request is the first
++ * req_len bytes of the user payload buffer, the response of rsp_len bytes is
++ * copied back to its start. Up to one page each. Explicit allowlist: version
++ * query, handshake, GET_AUTH_TOKEN_KEY, Gatekeeper enroll/verify only.
++ */
++static bool fpc_km_cmd_ok(u32 cmd)
++{
++	switch (cmd) {
++	case 0x200:	/* get version */
++	case 0x205:	/* GET_AUTH_TOKEN_KEY */
++	case 0x207:	/* version handshake */
++	case 0x20e:	/* KM4 get HMAC sharing parameters (per boot, RAM only) */
++	case 0x20f:	/* KM4 compute shared HMAC (per boot, RAM only) */
++	case 0x706:	/* same, other TA generation */
++	case 0x707:
++	case 0x1001:	/* gatekeeper enroll */
++	case 0x1002:	/* gatekeeper verify */
++	case 0x1501:	/* gatekeeper enroll (strongbox level) */
++	case 0x1502:	/* gatekeeper verify (strongbox level) */
++	case 0x21001:	/* gatekeeper enroll (CBOR variant) */
++	case 0x21002:	/* gatekeeper verify (CBOR variant) */
++		return true;
++	}
++	return false;
++}
++
++static int fpc_km_raw(struct fpc_qsee *d, struct fpc_qsee_raw *r)
++{
++	void __user *up = u64_to_user_ptr(r->payload);
++	u32 app, cmd;
++	int ret;
++
++	if (r->req_len < 4 || r->req_len > FPC_QSEE_PAGE_SIZE ||
++	    r->rsp_len > FPC_QSEE_PAGE_SIZE || r->payload_len < r->req_len ||
++	    r->payload_len < r->rsp_len || r->payload_len > FPC_QSEE_PAGE_SIZE)
++		return -EINVAL;
++
++	mutex_lock(&d->cmd_lock);
++	memset(d->req, 0, FPC_QSEE_PAGE_SIZE);
++	memset(d->rsp, 0, FPC_QSEE_PAGE_SIZE);
++	if (copy_from_user(d->req, up, r->req_len)) {
++		ret = -EFAULT;
++		goto out;
++	}
++	cmd = *(u32 *)d->req;
++	if (!fpc_km_cmd_ok(cmd)) {
++		ret = -EPERM;
++		goto out;
++	}
++	ret = qcom_scm_qseecom_app_get_id("keymaster64", &app);
++	if (ret)
++		goto out;
++	wmb();
++	dev_dbg(d->dev, "km cmd %#x req %u rsp %u\n", cmd, r->req_len, r->rsp_len);
++	ret = qcom_scm_qseecom_app_send_phys(1, app,
++					     d->sh_phys + FPC_REQ_OFF, r->req_len,
++					     d->sh_phys + FPC_RSP_OFF, r->rsp_len,
++					     0, 32, fpc_listener_serve, d);
++	r->ret = ret;
++	if (copy_to_user(up, d->rsp, r->rsp_len))
++		ret = -EFAULT;
++out:
++	mutex_unlock(&d->cmd_lock);
++	return ret;
++}
++
++static int fpc_raw(struct fpc_qsee *d, struct fpc_qsee_raw *r)
++{
++	void __user *up = u64_to_user_ptr(r->payload);
++	u32 app;
++	int ret;
++
++	if (r->pad == 2)
++		return fpc_km_raw(d, r);
++
++	if (r->req_len > FPC_QSEE_RAW_MAX || r->rsp_len > FPC_QSEE_RAW_MAX ||
++	    r->payload_len > FPC_QSEE_RAW_PAYLOAD ||
++	    (r->payload_len && r->patch_off + 4 > r->req_len))
++		return -EINVAL;
++
++	mutex_lock(&d->cmd_lock);
++	memset(d->sh, 0, FPC_QSEE_RAW_PAYLOAD);
++	memset(d->req, 0, FPC_QSEE_RAW_MAX);
++	memset(d->rsp, 0, FPC_QSEE_RAW_MAX);
++	memset(d->tbl, 0, 32);
++	if (r->payload_len && copy_from_user(d->sh, up, r->payload_len)) {
++		ret = -EFAULT;
++		goto out;
++	}
++	memcpy(d->req, r->req, r->req_len);
++	memcpy(d->rsp, r->rsp, r->rsp_len);
++	if (r->payload_len) {
++		*(u32 *)((u8 *)d->req + r->patch_off) = (u32)d->sh_phys;
++		d->tbl[0] = tbl_flags | r->patch_off;
++		d->tbl[1] = PAGE_ALIGN(r->payload_len);
++	}
++	wmb();
++	app = d->app_id;
++	if (r->pad == 1) {	/* local: keymaster64, read-only GET_AUTH_TOKEN_KEY only */
++		if (r->payload_len || r->req_len < 4 || *(u32 *)r->req != 0x205) {
++			ret = -EPERM;
++			goto out;
++		}
++		ret = qcom_scm_qseecom_app_get_id("keymaster64", &app);
++		if (ret)
++			goto out;
++	} else if (r->pad) {
++		ret = -EINVAL;
++		goto out;
++	}
++	ret = qcom_scm_qseecom_app_send_phys(d->plain ? 1 : send_cmd, app,
++					     d->sh_phys + FPC_REQ_OFF, r->req_len,
++					     d->sh_phys + FPC_RSP_OFF, r->rsp_len,
++					     (!d->plain && use_table && r->payload_len) ?
++					     d->sh_phys + FPC_TBL_OFF : 0,
++					     32, fpc_listener_serve, d);
++	r->ret = ret;
++	memcpy(r->rsp, d->rsp, r->rsp_len);
++	if (r->payload_len && copy_to_user(up, d->sh, r->payload_len))
++		ret = -EFAULT;
++out:
++	mutex_unlock(&d->cmd_lock);
++	return ret;
++}
++
+ static long fpc_cmd_ioctl(struct file *file, unsigned int cmd, unsigned long arg)
+ {
+ 	struct fpc_qsee *d = file->private_data;
+@@ -185,6 +360,19 @@ static long fpc_cmd_ioctl(struct file *file, unsigned int cmd, unsigned long arg
+ 		kfree(c);
+ 		return ret;
+ 	}
++	case FPC_QSEE_IOC_RAW: {
++		struct fpc_qsee_raw *r;
++		int ret;
++
++		r = memdup_user(argp, sizeof(*r));
++		if (IS_ERR(r))
++			return PTR_ERR(r);
++		ret = fpc_raw(d, r);
++		if (copy_to_user(argp, r, sizeof(*r)))
++			ret = -EFAULT;
++		kfree(r);
++		return ret;
++	}
+ 	case FPC_QSEE_IOC_WAIT_IRQ: {
+ 		struct fpc_qsee_irq q;
+ 		long left;
+@@ -202,6 +390,12 @@ static long fpc_cmd_ioctl(struct file *file, unsigned int cmd, unsigned long arg
+ 		left = wait_event_interruptible_timeout(d->irq_wq, d->irq_seen,
+ 						      msecs_to_jiffies(q.timeout_ms));
+ 		q.pending = d->irq_seen ? 1 : 0;
++		/*
++		 * Reported once: the caller has the TA service the sensor next,
++		 * and a line still high then counts again above.
++		 */
++		if (q.pending)
++			d->irq_seen = false;
+ 		if (copy_to_user(argp, &q, sizeof(q)))
+ 			return -EFAULT;
+ 		return left < 0 ? left : 0;
+@@ -233,6 +427,9 @@ static int fpc_listener_slot(u32 id)
+ 		return 0;
+ 	if (id == FPC_GPFS_LISTENER_ID)
+ 		return 1;
++	for (int i = 0; i < ARRAY_SIZE(fpc_probe_ids); i++)
++		if (id == fpc_probe_ids[i])
++			return 2 + i;
+ 	return -1;
+ }
+ 
+@@ -248,6 +445,7 @@ static int fpc_listener_serve(u32 id, void *priv)
+ 	unsigned long left;
+ 	int slot = fpc_listener_slot(id);
+ 
++	dev_dbg(d->dev, "listener request %#x (open %d)\n", id, READ_ONCE(d->lst_open));
+ 	if (slot < 0)
+ 		return -EINVAL;
+ 	if (d->removing || !READ_ONCE(d->lst_open))
+@@ -414,17 +612,10 @@ static void fpc_free_buffers(struct fpc_qsee *d)
+ 		}
+ 	}
+ 	if (d->sh) {
+-		qcom_tzmem_free(d->sh);
++		memunmap(d->sh);
+ 		d->sh = NULL;
+ 	}
+-	if (d->rsp) {
+-		qcom_tzmem_free(d->rsp);
+-		d->rsp = NULL;
+-	}
+-	if (d->req) {
+-		qcom_tzmem_free(d->req);
+-		d->req = NULL;
+-	}
++	d->req = d->rsp = d->tbl = NULL;
+ }
+ 
+ static int fpc_listener_setup(struct fpc_qsee *d)
+@@ -435,13 +626,17 @@ static int fpc_listener_setup(struct fpc_qsee *d)
+ 	 * the registration still succeeds, but the application's secure-file
+ 	 * layer fails before it sends a request.
+ 	 */
+-	static const int order[FPC_LISTENER_SLOTS] = { 1, 0 };
++	static const int order[FPC_LISTENER_SLOTS] = { 1, 0, 2, 3, 4 };
+ 	int k, i, ret;
+ 
+ 	d->lst_id[0] = FPC_FS_LISTENER_ID;
+ 	d->lst_size[0] = FPC_FS_LISTENER_SIZE;
+ 	d->lst_id[1] = FPC_GPFS_LISTENER_ID;
+ 	d->lst_size[1] = FPC_GPFS_LISTENER_SIZE;
++	for (i = 0; i < ARRAY_SIZE(fpc_probe_ids); i++) {
++		d->lst_id[2 + i] = fpc_probe_ids[i];
++		d->lst_size[2 + i] = FPC_PROBE_LISTENER_SIZE;
++	}
+ 
+ 	for (k = 0; k < FPC_LISTENER_SLOTS; k++) {
+ 		i = order[k];
+@@ -494,6 +689,95 @@ static int fpc_listener_setup(struct fpc_qsee *d)
+ 	return ret;
+ }
+ 
++
++/*
++ * Local (enchilada): read a split QSEE image, NAME.mdt followed by the
++ * NAME.bNN segment files, one per program header, into one buffer in the
++ * layout the app manager takes: the .mdt and then each segment in order.
++ */
++static int fpc_read_split(struct device *dev, const char *base, void **img,
++			  size_t *mdt_len, size_t *img_len)
++{
++	const struct firmware *mdt, *seg;
++	unsigned int phnum;
++	size_t len, total;
++	char name[128];
++	void *buf;
++	int ret;
++
++	snprintf(name, sizeof(name), "%s.mdt", base);
++	ret = request_firmware(&mdt, name, dev);
++	if (ret)
++		return ret;
++	if (mdt->size < 52 || memcmp(mdt->data, "\x7f" "ELF", 4)) {
++		release_firmware(mdt);
++		return -EINVAL;
++	}
++	/* e_phnum: offset 44 in ELF32, 56 in ELF64. */
++	phnum = mdt->data[4] == 2 ? *(const u16 *)(mdt->data + 56)
++				  : *(const u16 *)(mdt->data + 44);
++	total = len = mdt->size;
++	buf = kvmalloc(len, GFP_KERNEL);
++	if (!buf) {
++		release_firmware(mdt);
++		return -ENOMEM;
++	}
++	memcpy(buf, mdt->data, len);
++	release_firmware(mdt);
++
++	for (unsigned int i = 0; i < phnum; i++) {
++		void *grown;
++
++		snprintf(name, sizeof(name), "%s.b%02u", base, i);
++		ret = firmware_request_nowarn(&seg, name, dev);
++		if (ret)
++			continue;	/* segments without data have no file */
++		grown = kvrealloc(buf, total + seg->size, GFP_KERNEL);
++		if (!grown) {
++			release_firmware(seg);
++			kvfree(buf);
++			return -ENOMEM;
++		}
++		buf = grown;
++		memcpy(buf + total, seg->data, seg->size);
++		total += seg->size;
++		release_firmware(seg);
++	}
++	*img = buf;
++	*mdt_len = len;
++	*img_len = total;
++	dev_dbg(dev, "%s: %u segments, mdt %zu, image %zu bytes\n", base, phnum,
++		 len, total);
++	return 0;
++}
++
++static void fpc_load_services(struct device *dev)
++{
++	const char *base;
++	int count = device_property_string_array_count(dev, "qcom,service-images");
++
++	for (int i = 0; i < count; i++) {
++		size_t mdt_len, img_len;
++		const char *names[4];
++		void *img;
++		int ret;
++
++		if (i >= ARRAY_SIZE(names) ||
++		    device_property_read_string_array(dev, "qcom,service-images",
++						      names, min(count, 4)) < 0)
++			return;
++		base = names[i];
++		ret = fpc_read_split(dev, base, &img, &mdt_len, &img_len);
++		if (ret) {
++			dev_warn(dev, "cannot read %s: %d\n", base, ret);
++			continue;
++		}
++		ret = qcom_scm_qseecom_load_services(svc_cmd, img, mdt_len, img_len);
++		kvfree(img);
++		dev_dbg(dev, "services image %s: %d\n", base, ret);
++	}
++}
++
+ static int fpc_probe(struct platform_device *pdev)
+ {
+ 	struct fpc_qsee *d;
+@@ -514,10 +798,28 @@ static int fpc_probe(struct platform_device *pdev)
+ 	init_waitqueue_head(&d->open_wq);
+ 	atomic_set(&d->open_count, 0);
+ 
++	d->plain = device_property_read_bool(&pdev->dev, "local,plain-send");
++	d->enable = devm_gpiod_get_optional(&pdev->dev, "enable", GPIOD_OUT_HIGH);
++	if (IS_ERR(d->enable))
++		return dev_err_probe(&pdev->dev, PTR_ERR(d->enable), "enable gpio\n");
++	if (d->enable)
++		msleep(10);	/* sensor power-up before the reset pulse */
+ 	d->reset = devm_gpiod_get(&pdev->dev, "reset", GPIOD_OUT_HIGH);
+ 	if (IS_ERR(d->reset))
+ 		return dev_err_probe(&pdev->dev, PTR_ERR(d->reset),
+ 				     "no reset GPIO\n");
++	/*
++	 * Local (enchilada): the TA probes the sensor over SPI when it starts
++	 * and fails every later command (FPC_ERROR_NOT_INITIALIZED) if the
++	 * sensor is still in reset. Pulse reset and release it first, as the
++	 * stock fpc1020 driver's hw_reset does.
++	 */
++	if (release_reset) {
++		gpiod_set_value_cansleep(d->reset, 1);
++		usleep_range(1000, 1500);
++		gpiod_set_value_cansleep(d->reset, 0);
++		usleep_range(5000, 6000);
++	}
+ 	d->irq = devm_gpiod_get(&pdev->dev, "interrupt", GPIOD_IN);
+ 	if (IS_ERR(d->irq))
+ 		return dev_err_probe(&pdev->dev, PTR_ERR(d->irq),
+@@ -548,6 +850,8 @@ static int fpc_probe(struct platform_device *pdev)
+ 	ret = device_property_read_string(&pdev->dev, "firmware-name", &firmware);
+ 	if (ret)
+ 		return dev_err_probe(&pdev->dev, ret, "no firmware-name\n");
++	if (fw_override)
++		firmware = fw_override;
+ 
+ 	{
+ 		struct qcom_tzmem_pool_config cfg = {
+@@ -576,29 +880,75 @@ static int fpc_probe(struct platform_device *pdev)
+ 		goto err_pool;
+ 	}
+ 
+-	d->req = qcom_tzmem_alloc(d->pool, FPC_TRANSFER_SIZE, GFP_KERNEL);
+-	d->rsp = qcom_tzmem_alloc(d->pool, FPC_TRANSFER_SIZE, GFP_KERNEL);
+-	d->sh = qcom_tzmem_alloc(d->pool, FPC_QSEE_PAGE_SIZE, GFP_KERNEL);
++	/*
++	 * Local (enchilada): the stock HAL takes the command page and the
++	 * QSEECOM request/response buffers from ION heap 27, the qseecom
++	 * region; TZ checks them there. A 16 KiB window 16 MiB in, past the
++	 * staged app images: page, request, response, whitelist table.
++	 */
++	{
++		struct device_node *np = of_find_node_by_name(NULL, "qseecom");
++		struct reserved_mem *rmem = np ? of_reserved_mem_lookup(np) : NULL;
++
++		of_node_put(np);
++		if (rmem && rmem->size > SZ_16M + FPC_SH_SIZE) {
++			d->sh_phys = rmem->base + SZ_16M;
++			d->sh = memremap(d->sh_phys, FPC_SH_SIZE, MEMREMAP_WC);
++		}
++		if (d->sh) {
++			d->req = (void *)d->sh + FPC_REQ_OFF;
++			d->rsp = (void *)d->sh + FPC_RSP_OFF;
++			d->tbl = (void *)d->sh + FPC_TBL_OFF;
++		}
++	}
+ 	if (!d->req || !d->rsp || !d->sh) {
+ 		ret = -ENOMEM;
+ 		goto err_listener;
+ 	}
+ 
+-	ret = request_firmware(&fw, firmware, &pdev->dev);
+-	if (ret) {
+-		dev_err_probe(&pdev->dev, ret, "cannot load %s\n", firmware);
+-		goto err_listener;
++	/*
++	 * Local (enchilada): stock qseecom tells QSEE where the secure app
++	 * region is (APP_MGR cmd 5, "secapp-region" 0x86d00000 + 62 MiB) before
++	 * it loads cmnlib, unless the bootloader did (androidboot.keymaster).
++	 */
++	if (region_notify) {
++		u64 args[2] = { 0x86d00000, 0x3e00000 }, r, t, x;
++		int rc = qcom_scm_qseecom_raw_info(50, 1, 5, 0x22, 2, args, &r, &t, &x);
++
++		dev_dbg(&pdev->dev, "app region notification: %d result %#llx\n", rc, r);
++	}
++	if (load_svc)
++		fpc_load_services(&pdev->dev);
++	if (device_property_read_bool(&pdev->dev, "qcom,split-image")) {
++		size_t mdt_len, img_len;
++		void *img;
++
++		ret = fpc_read_split(&pdev->dev, firmware, &img, &mdt_len, &img_len);
++		if (ret) {
++			dev_err_probe(&pdev->dev, ret, "cannot load %s\n", firmware);
++			goto err_listener;
++		}
++		ret = qcom_scm_qseecom_app_start(img, mdt_len, img_len, &d->app_id,
++						 fpc_listener_serve, d);
++		kvfree(img);
++	} else {
++		ret = request_firmware(&fw, firmware, &pdev->dev);
++		if (ret) {
++			dev_err_probe(&pdev->dev, ret, "cannot load %s\n", firmware);
++			goto err_listener;
++		}
++		ret = qcom_scm_qseecom_app_start(fw->data, 0, fw->size, &d->app_id,
++						 fpc_listener_serve, d);
++		release_firmware(fw);
+ 	}
+-	ret = qcom_scm_qseecom_app_start(fw->data, 0, fw->size, &d->app_id,
+-					 fpc_listener_serve, d);
+-	release_firmware(fw);
+ 	if (ret) {
+ 		dev_err_probe(&pdev->dev, ret, "cannot start %s\n", firmware);
+ 		goto err_listener;
+ 	}
+ 	d->started = true;
+ 	dev_info(&pdev->dev, "%s started, app id %u\n", firmware, d->app_id);
+-	fpc_build_info(d);
++	if (!fw_override && !d->plain)
++		fpc_build_info(d);
+ 
+ 	d->cmd_misc = (struct miscdevice) {
+ 		.minor = MISC_DYNAMIC_MINOR,
+@@ -658,6 +1008,8 @@ static void fpc_remove(struct platform_device *pdev)
+ 
+ static const struct of_device_id fpc_of_match[] = {
+ 	{ .compatible = "fpc,fpc1020" },
++	/* Local (enchilada): the GF5288, a Milan GF3626-family part. */
++	{ .compatible = "goodix,gf3626" },
+ 	{}
+ };
+ MODULE_DEVICE_TABLE(of, fpc_of_match);
+@@ -666,7 +1018,12 @@ static struct platform_driver fpc_driver = {
+ 	.probe = fpc_probe,
+ 	.remove = fpc_remove,
+ 	.driver = {
+-		.name = "fpc-qsee",
++		/*
++		 * Local (enchilada): fprintd's uff driver finds Goodix sensors
++		 * bound to "tee-fp". This driver stands in for it here, as the
++		 * QSEECOM client the SDM845 TA needs (CONFIG_TEE_FP stays off).
++		 */
++		.name = "tee-fp",
+ 		.of_match_table = fpc_of_match,
+ 	},
+ };
+diff --git a/include/linux/firmware/qcom/qcom_scm.h b/include/linux/firmware/qcom/qcom_scm.h
+index f64286d82..0aacf3fba 100644
+--- a/include/linux/firmware/qcom/qcom_scm.h
++++ b/include/linux/firmware/qcom/qcom_scm.h
+@@ -183,6 +183,20 @@ int qcom_scm_qseecom_listener_unregister(u32 listener_id);
+ int qcom_scm_qseecom_app_start(const void *img, size_t mdt_len, size_t img_len,
+ 			       u32 *app_id, qcom_scm_qseecom_listener_cb cb, void *ctx);
+ int qcom_scm_qseecom_app_shutdown(u32 app_id);
++int qcom_scm_qseecom_app_send_phys(u32 cmd, u32 app_id, phys_addr_t req,
++				   size_t req_size, phys_addr_t rsp,
++				   size_t rsp_size, phys_addr_t table,
++				   size_t table_size,
++				   qcom_scm_qseecom_listener_cb cb, void *ctx);
++int qcom_scm_qseecom_listener_register_phys(u32 listener_id, phys_addr_t buf,
++					    size_t size);
++int qcom_scm_qseecom_load_services(u32 cmd, const void *img, size_t mdt_len,
++				   size_t img_len);
++int qcom_scm_qseecom_raw_info(u32 owner, u32 svc, u32 cmd, u32 arginfo,
++			      u32 nargs, const u64 *args, u64 *result,
++			      u64 *resp_type, u64 *data);
++int qcom_scm_qseecom_raw(u32 svc, u32 cmd, u32 nargs, const u64 *args,
++			 u64 *result, u64 *resp_type, u64 *data);
+ 
+ #else /* CONFIG_QCOM_QSEECOM */
+ 
+diff --git a/include/uapi/linux/fpc_qsee.h b/include/uapi/linux/fpc_qsee.h
+index 85ffc0274..9aaf0d0bb 100644
+--- a/include/uapi/linux/fpc_qsee.h
++++ b/include/uapi/linux/fpc_qsee.h
+@@ -44,9 +44,30 @@ struct fpc_qsee_listener_reply {
+ 	__s32 status;
+ };
+ 
++/*
++ * Local (enchilada) raw transfer for other QSEE apps (Goodix gfp5288): the
++ * caller builds the request; the driver puts the payload in the shared area,
++ * writes its physical address (low 32 bits) at patch_off in the request and
++ * sends request/response with a one-entry whitelist table.
++ */
++#define FPC_QSEE_RAW_MAX	256
++#define FPC_QSEE_RAW_PAYLOAD	(512 * 1024)
++struct fpc_qsee_raw {
++	__u32 req_len;
++	__u32 rsp_len;
++	__u32 payload_len;
++	__u32 patch_off;
++	__s32 ret;
++	__u32 pad;
++	__u64 payload;		/* user pointer, in/out */
++	__u8 req[FPC_QSEE_RAW_MAX];
++	__u8 rsp[FPC_QSEE_RAW_MAX];
++};
++
+ #define FPC_QSEE_IOC_MAGIC	0xBB
+ #define FPC_QSEE_IOC_CMD	_IOWR(FPC_QSEE_IOC_MAGIC, 0x01, struct fpc_qsee_cmd)
+ #define FPC_QSEE_IOC_WAIT_IRQ	_IOWR(FPC_QSEE_IOC_MAGIC, 0x02, struct fpc_qsee_irq)
++#define FPC_QSEE_IOC_RAW	_IOWR(FPC_QSEE_IOC_MAGIC, 0x04, struct fpc_qsee_raw)
+ #define FPC_QSEE_IOC_RESET	_IOW(FPC_QSEE_IOC_MAGIC, 0x03, struct fpc_qsee_reset)
+ 
+ #endif /* _UAPI_LINUX_FPC_QSEE_H */

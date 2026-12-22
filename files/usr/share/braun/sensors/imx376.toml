@@ -1,0 +1,5 @@
+# Sony IMX376 (OnePlus 6; not a Denial package file). Gain is 512 / (512 - code), code to 480 (16x).
+black = 64
+white = 1000
+analogue_gain = { m0 = 0, c0 = 512, m1 = -1, c1 = 512 }
+max_gain = 16

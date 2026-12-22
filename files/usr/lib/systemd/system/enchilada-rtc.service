@@ -1,0 +1,15 @@
+[Unit]
+Description=OnePlus 6: restore the clock from the read-only RTC plus a saved offset
+DefaultDependencies=no
+After=dev-rtc0.device systemd-timesyncd.service
+Requires=dev-rtc0.device
+Before=time-set.target shutdown.target
+Wants=time-set.target
+Conflicts=shutdown.target
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/lib/enchilada-port/enchilada-rtc restore
+ExecStop=/usr/lib/enchilada-port/enchilada-rtc save
+[Install]
+WantedBy=sysinit.target

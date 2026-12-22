@@ -1,0 +1,215 @@
+From ae24254e9bb676e79ca07ef027b0a068ef078e83 Mon Sep 17 00:00:00 2001
+From: OnePlus 6 Denial port <enchilada-port@localhost>
+Date: Tue, 22 Dec 2026 21:38:18 +0100
+Subject: [PATCH 05/15] ASoC: qdsp6: q6voice: start the back ends of a call
+
+Userspace only prepares the voice front ends, as they carry no samples. A
+SLIMbus codec activates the channels of its stream in the trigger, so the
+DSP port runs but stays silent. Trigger the back end when the front end is
+prepared, and stop it when it is freed or routed elsewhere.
+
+Describe a SLIMbus port to the DSP with the channels its codec DAI has
+slave ports for: the back end's hw_params are always stereo on SDM845, and
+a call on a port with the wrong number of channels is silent.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ sound/soc/qcom/qdsp6/q6voice-dai.c | 127 ++++++++++++++++++++++++++++-
+ 1 file changed, 123 insertions(+), 4 deletions(-)
+
+diff --git a/sound/soc/qcom/qdsp6/q6voice-dai.c b/sound/soc/qcom/qdsp6/q6voice-dai.c
+index 58e01c0a0..88e5ddf4e 100644
+--- a/sound/soc/qcom/qdsp6/q6voice-dai.c
++++ b/sound/soc/qcom/qdsp6/q6voice-dai.c
+@@ -24,10 +24,15 @@
+ #include "q6voice.h"
+ #include "q6voice-common.h"
+ 
++/* The most slave ports a SLIMbus codec has in one direction (WCD934x TX) */
++#define Q6VOICE_SLIM_MAX_PORTS	16
++
+ struct q6voice_dai_data {
+ 	struct q6voice *v;
+ 	/* Prepared front ends, protected by the card's DPCM mutex */
+ 	struct snd_soc_pcm_runtime *fe[Q6VOICE_PATH_COUNT][2];
++	/* The back ends started for them, protected by the same mutex */
++	struct snd_soc_pcm_runtime *be[Q6VOICE_PATH_COUNT][2];
+ };
+ 
+ static enum q6voice_path_type q6voice_dai_path(unsigned int dai_id)
+@@ -35,9 +40,104 @@ static enum q6voice_path_type q6voice_dai_path(unsigned int dai_id)
+ 	return dai_id == VOICEMMODE1 ? Q6VOICE_PATH_VOICEMMODE1 : Q6VOICE_PATH_VOICE;
+ }
+ 
++/*
++ * A SLIMbus port has the channels its codec DAI has slave ports for, which the
++ * machine driver gives to q6afe as the channel map. The back end's hw_params
++ * may say otherwise (always stereo on SDM845), and a call on a port described
++ * with the wrong number of channels is silent.
++ */
++static unsigned int q6voice_slim_channels(struct snd_soc_pcm_runtime *be, int stream)
++{
++	unsigned int tx[Q6VOICE_SLIM_MAX_PORTS], rx[Q6VOICE_SLIM_MAX_PORTS];
++	unsigned int tx_num, rx_num;
++	struct snd_soc_dai *dai;
++	int i;
++
++	for_each_rtd_codec_dais(be, i, dai) {
++		tx_num = 0;
++		rx_num = 0;
++		if (snd_soc_dai_get_channel_map(dai, &tx_num, tx, &rx_num, rx))
++			continue;
++
++		return stream == SNDRV_PCM_STREAM_PLAYBACK ? rx_num : tx_num;
++	}
++
++	return 0;
++}
++
++/* Trigger one of the back ends of a front end */
++static int q6voice_trigger_be(struct snd_soc_pcm_runtime *fe,
++			      struct snd_soc_pcm_runtime *be, int stream, int cmd)
++{
++	struct snd_pcm_substream *substream = snd_soc_dpcm_get_substream(fe, stream);
++	enum snd_soc_dpcm_update fe_update, be_update;
++	int ret;
++
++	snd_soc_dpcm_mutex_assert_held(fe);
++
++	snd_pcm_stream_lock_irq(substream);
++	fe_update = fe->dpcm[stream].runtime_update;
++	be_update = be->dpcm[stream].runtime_update;
++	/* Only touch the back ends marked for an update, that is this one */
++	fe->dpcm[stream].runtime_update = SND_SOC_DPCM_UPDATE_BE;
++	be->dpcm[stream].runtime_update = SND_SOC_DPCM_UPDATE_BE;
++	ret = dpcm_be_dai_trigger(fe, stream, cmd);
++	be->dpcm[stream].runtime_update = be_update;
++	fe->dpcm[stream].runtime_update = fe_update;
++	snd_pcm_stream_unlock_irq(substream);
++
++	return ret;
++}
++
++static bool q6voice_be_connected(struct snd_soc_pcm_runtime *fe,
++				 struct snd_soc_pcm_runtime *be, int stream)
++{
++	struct snd_soc_dpcm *dpcm;
++
++	for_each_dpcm_be(fe, stream, dpcm)
++		if (dpcm->be == be)
++			return true;
++
++	return false;
++}
++
++/*
++ * Userspace only prepares the front ends, there are no samples to start. Some
++ * back ends need the trigger though: SLIMbus codecs activate the channels of
++ * the stream there, and without them the DSP port is running but silent.
++ */
++static int q6voice_switch_be(struct q6voice_dai_data *data, enum q6voice_path_type path,
++			     struct snd_soc_pcm_runtime *fe, int stream,
++			     struct snd_soc_pcm_runtime *be)
++{
++	struct snd_soc_pcm_runtime *old = data->be[path][stream];
++	int ret;
++
++	if (old && old == be && be->dpcm[stream].state == SND_SOC_DPCM_STATE_START)
++		return 0;
++
++	data->be[path][stream] = NULL;
++
++	/* If it was disconnected, that has stopped it already */
++	if (old && old != be && q6voice_be_connected(fe, old, stream))
++		q6voice_trigger_be(fe, old, stream, SNDRV_PCM_TRIGGER_STOP);
++
++	if (!be)
++		return 0;
++
++	ret = q6voice_trigger_be(fe, be, stream, SNDRV_PCM_TRIGGER_START);
++	if (ret)
++		return ret;
++
++	data->be[path][stream] = be;
++
++	return 0;
++}
++
+ /* The back end the front end is connected to, with its actual format */
+ static int q6voice_find_port(struct snd_soc_pcm_runtime *fe, int stream,
+-			     struct q6voice_port *port)
++			     struct q6voice_port *port,
++			     struct snd_soc_pcm_runtime **port_be)
+ {
+ 	struct snd_soc_dpcm *dpcm;
+ 
+@@ -56,8 +156,14 @@ static int q6voice_find_port(struct snd_soc_pcm_runtime *fe, int stream,
+ 
+ 		port->port_id = id;
+ 		port->channels = params_channels(&rt->hw_params);
++		switch (snd_soc_rtd_to_cpu(be, 0)->id) {
++		case SLIMBUS_0_RX ... SLIMBUS_6_TX:
++			port->channels = q6voice_slim_channels(be, stream) ?: port->channels;
++			break;
++		}
+ 		port->bits = params_width(&rt->hw_params);
+ 		port->rate = params_rate(&rt->hw_params);
++		*port_be = be;
+ 		return 0;
+ 	}
+ 
+@@ -69,15 +175,23 @@ static int q6voice_dai_prepare(struct snd_pcm_substream *substream, struct snd_s
+ 	struct q6voice_dai_data *data = snd_soc_dai_get_drvdata(dai);
+ 	enum q6voice_path_type path = q6voice_dai_path(dai->driver->id);
+ 	struct snd_soc_pcm_runtime *fe = snd_soc_substream_to_rtd(substream);
++	struct snd_soc_pcm_runtime *be;
+ 	struct q6voice_port port;
+ 	int ret;
+ 
+-	ret = q6voice_find_port(fe, substream->stream, &port);
++	ret = q6voice_find_port(fe, substream->stream, &port, &be);
+ 	if (ret) {
+ 		dev_err(dai->dev, "%s: no port routed to the voice path\n", dai->name);
+ 		return ret;
+ 	}
+ 
++	ret = q6voice_switch_be(data, path, fe, substream->stream, be);
++	if (ret) {
++		dev_err(dai->dev, "%s: failed to start %s: %d\n", dai->name,
++			be->dai_link->name, ret);
++		return ret;
++	}
++
+ 	data->fe[path][substream->stream] = fe;
+ 
+ 	return q6voice_start(data->v, path, substream->stream, &port);
+@@ -90,6 +204,8 @@ static int q6voice_dai_hw_free(struct snd_pcm_substream *substream, struct snd_s
+ 
+ 	data->fe[path][substream->stream] = NULL;
+ 	q6voice_stop(data->v, path, substream->stream);
++	q6voice_switch_be(data, path, snd_soc_substream_to_rtd(substream),
++			  substream->stream, NULL);
+ 
+ 	return 0;
+ }
+@@ -159,15 +275,18 @@ static void q6voice_dai_update(struct snd_soc_component *component)
+ 	for (path = 0; path < Q6VOICE_PATH_COUNT; path++) {
+ 		for (stream = 0; stream < 2; stream++) {
+ 			struct snd_soc_pcm_runtime *fe = data->fe[path][stream];
++			struct snd_soc_pcm_runtime *be;
+ 			struct q6voice_port port;
+ 
+ 			if (!fe)
+ 				continue;
+ 
+-			if (q6voice_find_port(fe, stream, &port))
++			if (q6voice_find_port(fe, stream, &port, &be)) {
+ 				q6voice_stop(data->v, path, stream);
+-			else
++				q6voice_switch_be(data, path, fe, stream, NULL);
++			} else if (!q6voice_switch_be(data, path, fe, stream, be)) {
+ 				q6voice_start(data->v, path, stream, &port);
++			}
+ 		}
+ 	}
+ 	snd_soc_dpcm_mutex_unlock(card);

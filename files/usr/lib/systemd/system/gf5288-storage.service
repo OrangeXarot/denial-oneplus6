@@ -1,0 +1,32 @@
+# Local OnePlus 6 (enchilada) port: the GF5288 trusted app's files and RPMB.
+[Unit]
+Description=Goodix GF5288 secure storage (QSEECOM listeners)
+Wants=rmtfs.service
+After=rmtfs.service systemd-modules-load.service
+Before=fprintd.service
+# Only a kernel whose boot tail names this sensor (Perpetua) has the driver.
+ConditionPathExists=/usr/lib/modules/%v/fingerprint/sensor.conf
+
+[Service]
+Type=simple
+# Loads the driver (and with it the trusted app) outside the sandbox.
+ExecStartPre=+/usr/lib/phonewave-fingerprint/gf5288-load
+TimeoutStartSec=180
+ExecStart=/usr/lib/phonewave-fingerprint/gf5288-storage
+Restart=on-failure
+RestartSec=2
+StateDirectory=gf5288
+StateDirectoryMode=0700
+UMask=0077
+LimitCORE=0
+NoNewPrivileges=yes
+ProtectHome=yes
+ProtectSystem=strict
+PrivateNetwork=yes
+DevicePolicy=closed
+# The listener node appears only when ExecStartPre loads the driver.
+DeviceAllow=char-misc rw
+DeviceAllow=char-bsg rw
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,21 @@
+#!/bin/sh
+# SPDX-License-Identifier: LGPL-2.1-or-later
+# Local OnePlus 6 (enchilada) port: load fpc_qsee, which loads the gfp5288
+# trusted app at probe, only once the remote processors are up. Loading it
+# while udev coldplugs (about 17 s into boot) sends the SoC to crashdump, so
+# the module stays blacklisted for udev and is loaded here by name.
+[ -d /sys/module/fpc_qsee ] && exit 0
+# A new load means a fresh trusted app: the worker initializes it once.
+rm -f /run/phonewave-fingerprint/gf5288.ready
+i=0
+while [ $i -lt 120 ]; do
+	up=1
+	for s in /sys/class/remoteproc/*/state; do
+		[ "$(cat "$s" 2>/dev/null)" = running ] || up=0
+	done
+	[ $up = 1 ] && break
+	sleep 1; i=$((i + 1))
+done
+[ $up = 1 ] || { echo "gf5288-load: remote processors not running" >&2; exit 1; }
+sleep 5
+exec /usr/bin/modprobe fpc_qsee

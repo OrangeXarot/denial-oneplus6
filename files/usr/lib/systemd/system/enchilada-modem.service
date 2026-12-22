@@ -1,0 +1,12 @@
+[Unit]
+Description=OnePlus 6: start the modem DSP (Wi-Fi), then Bluetooth
+Wants=rmtfs.service tqftpserv.service
+After=rmtfs.service tqftpserv.service bluetooth.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/lib/enchilada-port/enchilada-modem
+
+[Install]
+WantedBy=multi-user.target

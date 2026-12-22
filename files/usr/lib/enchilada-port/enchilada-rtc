@@ -1,0 +1,27 @@
+#!/bin/sh
+# OnePlus 6: the PMIC RTC (rtc-pm8xxx) is read-only and counts from 1970. When its module loads,
+# the kernel (RTC_HCTOSYS) resets the system clock to it, undoing systemd-timesyncd. Keep the
+# offset between the RTC and real time in a file, as postmarketOS swclock-offset does:
+#   enchilada-rtc restore  -> clock = RTC + saved offset (never earlier than the timesyncd stamp)
+#   enchilada-rtc save     -> saved offset = clock - RTC
+F=/var/lib/enchilada-rtc/offset
+RTC=/sys/class/rtc/rtc0/since_epoch
+[ -r "$RTC" ] || exit 0
+rtc=$(cat "$RTC")
+case "$1" in
+restore)
+    [ -r "$F" ] || exit 0
+    t=$((rtc + $(cat "$F")))
+    stamp=$(stat -c %Y /var/lib/systemd/timesync/clock 2>/dev/null || echo 0)
+    [ "$t" -lt "$stamp" ] && t=$stamp
+    [ "$t" -gt "$(date +%s)" ] && date -s "@$t" >/dev/null && echo "clock set to $(date)"
+    ;;
+save)
+    now=$(date +%s)
+    # only save a plausible clock (after 2026-01-01)
+    [ "$now" -gt 1767225600 ] || exit 0
+    mkdir -p "${F%/*}"
+    echo $((now - rtc)) > "$F.tmp" && mv "$F.tmp" "$F"
+    ;;
+esac
+exit 0

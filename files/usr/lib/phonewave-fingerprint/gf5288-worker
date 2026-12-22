@@ -1,0 +1,387 @@
+#!/usr/bin/python3 -I
+# SPDX-License-Identifier: LGPL-2.1-or-later
+# Local OnePlus 6 (enchilada) port: phonewave's native fingerprint worker for
+# the Goodix GF5288 (gfp5288 trusted app, Contact=sensor), started by
+# /usr/lib/phonewave-fingerprint/helper as
+#   gf5288-worker <probe|open|list|delete|enroll|verify> <firmware|-> [id]
+# Records (UFW1/UFF1) go to the original stdout; commands arrive on stdin;
+# anything else goes to stderr.
+#
+# Enrollment: the TA wants a hardware auth token from keymaster64's
+# Gatekeeper for its enrollment challenge. Denial proves the lock PIN with
+# its own PIN provider (phonewave-gatekeeper here) and hands over that
+# provider's token for the challenge, through its root enrollment broker.
+# This worker checks that token with the provider's key and then asks
+# keymaster's Gatekeeper for the TA's token with root's machine credential
+# (/var/lib/gf5288-gk). The PIN never reaches this process.
+import errno
+import hashlib
+import hmac
+import os
+import select
+import signal
+import socket
+import struct
+import sys
+import time
+
+sys.path.insert(0, '/usr/lib/phonewave-fingerprint/gf5288')
+import gfqsee  # noqa: E402
+
+TEMPLATES = 5
+ENROLL_SOCKET = '/run/fingerprint-enroll/enroll.sock'
+NATIVE_GROUP = 941003
+PIN_KEY = '/var/lib/phonewave-gatekeeper/key'
+MACHINE = '/var/lib/gf5288-gk'
+TOKEN_AGE_MS = 60000
+
+
+class Stop(Exception):
+    pass
+
+
+def on_signal(signum, frame):
+    raise Stop()
+
+
+def err(*a):
+    print('gf5288-worker:', *a, file=sys.stderr, flush=True)
+
+
+class Control:
+    def __init__(self, records):
+        self.records = records
+        self.buf = b''
+        self.eof = False
+
+    def emit(self, line):
+        self.records.write(line + '\n')
+        self.records.flush()
+
+    def ready(self):
+        return b'\n' in self.buf or self.eof
+
+    def fill(self, timeout):
+        if self.ready():
+            return
+        r, _, _ = select.select([0], [], [], max(timeout, 0))
+        if r:
+            d = os.read(0, 256)
+            if not d:
+                self.eof = True
+            self.buf += d
+
+    def poll_line(self, timeout=0):
+        self.fill(timeout)
+        if b'\n' in self.buf:
+            line, self.buf = self.buf.split(b'\n', 1)
+            if any(c < 0x20 or c > 0x7e for c in line):
+                raise OSError(errno.EPROTO, 'control line')
+            return line.decode()
+        if self.eof:
+            raise Stop()
+        return None
+
+    def line(self, timeout_ms):
+        end = time.monotonic() + timeout_ms / 1000
+        while True:
+            left = end - time.monotonic()
+            if left <= 0:
+                raise OSError(errno.ETIMEDOUT, 'control timeout')
+            got = self.poll_line(min(left, 0.5))
+            if got is not None:
+                return got
+
+    def read_exact(self, n, timeout_ms):
+        end = time.monotonic() + timeout_ms / 1000
+        while len(self.buf) < n:
+            left = end - time.monotonic()
+            if left <= 0:
+                raise OSError(errno.ETIMEDOUT, 'control timeout')
+            r, _, _ = select.select([0], [], [], min(left, 0.5))
+            if r:
+                d = os.read(0, n - len(self.buf))
+                if not d:
+                    raise Stop()
+                self.buf += d
+        out, self.buf = self.buf[:n], self.buf[n:]
+        return out
+
+
+def events(g, timeout):
+    """IRQ events within timeout seconds (empty list when none)."""
+    if not g.wait_irq(int(timeout * 1000)):
+        return []
+    return g.irq_events()
+
+
+# ---- enrollment authorization ------------------------------------------------
+
+def broker_available():
+    try:
+        d = os.lstat('/run/fingerprint-enroll')
+        s = os.lstat(ENROLL_SOCKET)
+    except OSError:
+        return False
+    import stat
+    return (stat.S_ISDIR(d.st_mode) and d.st_uid == 0 and d.st_mode & 0o777 == 0o700 and
+            stat.S_ISSOCK(s.st_mode) and s.st_uid == 0 and s.st_mode & 0o777 == 0o600)
+
+
+def broker_token(challenge):
+    s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM | socket.SOCK_CLOEXEC)
+    s.settimeout(28)
+    try:
+        s.connect(ENROLL_SOCKET)
+        uid = struct.unpack('3i', s.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, 12))[1]
+        if uid != 0:
+            raise OSError(errno.EACCES, 'broker not root')
+        s.sendall(b'NXEA1\0\0\0' + struct.pack('<QII', challenge, NATIVE_GROUP, 0))
+        reply = b''
+        while len(reply) < 16 + gfqsee.HAT_SIZE:
+            d = s.recv(16 + gfqsee.HAT_SIZE - len(reply))
+            if not d:
+                break
+            reply += d
+            if len(reply) >= 16 and (reply[:8] != b'NXER1\0\0\0' or reply[8:16] != bytes(8)):
+                break
+        if len(reply) < 16 or reply[:8] != b'NXER1\0\0\0':
+            raise OSError(errno.EPROTO, 'broker reply')
+        status = struct.unpack_from('<i', reply, 8)[0]
+        if status or reply[12:16] != bytes(4):
+            raise OSError(errno.EACCES, f'broker refused ({status})')
+        if len(reply) != 16 + gfqsee.HAT_SIZE:
+            raise OSError(errno.EPROTO, 'broker token')
+        return reply[16:]
+    finally:
+        s.close()
+
+
+def control_token(ctl, challenge):
+    ctl.emit(f'UFW1 challenge {challenge}')
+    if ctl.line(30000) != 'hat':
+        raise OSError(errno.ENOKEY, 'no token')
+    return ctl.read_exact(gfqsee.HAT_SIZE, 30000)
+
+
+def boottime_ms():
+    return int(time.clock_gettime(time.CLOCK_BOOTTIME) * 1000)
+
+
+def pin_token_valid(tok, challenge):
+    """Whether tok is phonewave-gatekeeper's fresh password token for challenge."""
+    try:
+        with open(PIN_KEY, 'rb') as f:
+            key = f.read()
+    except OSError:
+        return False
+    if len(tok) != gfqsee.HAT_SIZE or tok[0] != 0:
+        return False
+    ch = struct.unpack_from('<Q', tok, 1)[0]
+    kind, ts = struct.unpack_from('>IQ', tok, 25)
+    mac = hmac.new(key, b'token' + tok[:37], hashlib.sha256).digest()
+    if not hmac.compare_digest(mac, tok[37:]) or ch != challenge or kind != 1:
+        return False
+    return 0 <= boottime_ms() - ts <= TOKEN_AGE_MS
+
+
+def machine_token(g, challenge):
+    with open(MACHINE + '/handle', 'rb') as f:
+        handle = f.read()
+    with open(MACHINE + '/secret', 'rb') as f:
+        secret = f.read()
+    gfqsee.keymaster_handshake(g)
+    return gfqsee.gk_verify(g, handle, secret, challenge)
+
+
+def authorize(g, ctl, challenge):
+    tok = broker_token(challenge) if broker_available() else control_token(ctl, challenge)
+    if pin_token_valid(tok, challenge):
+        return machine_token(g, challenge)
+    # Not the PIN provider's: let the TA judge it (a keymaster token passes).
+    return tok
+
+
+# ---- operations --------------------------------------------------------------
+
+def do_enroll(g, ctl):
+    if len(g.enumerate()) >= TEMPLATES:
+        raise OSError(errno.ENOSPC, 'all template slots used')
+    challenge = g.pre_enroll()
+    hat = authorize(g, ctl, challenge)
+    st = g.enroll(hat)
+    if st:
+        raise OSError(errno.EACCES, f'enroll refused ({st})')
+    try:
+        ctl.emit('UFW1 prepared')
+        total = 0
+        last_left = 1
+        for _ in range(100):
+            if ctl.line(120000) != 'capture':
+                raise OSError(errno.EPROTO, 'expected capture')
+            code, left, fid = None, last_left, 0
+            while code is None:
+                if ctl.poll_line(0) is not None:
+                    raise OSError(errno.EPROTO, 'command during capture')
+                for ev in events(g, 0.5):
+                    err('enroll event', ev)
+                    if ev['status'] == gfqsee.GF_OK and ev['mask'] & gfqsee.MASK_IMAGE and ev['fid']:
+                        left, fid, code = ev['left'], ev['fid'], 0
+                    elif ev['status'] or ev['mask'] & gfqsee.MASK_IMAGE:
+                        code = 3
+                        err('enroll sample status', ev['status'])
+            ctl.emit('UFW1 captured')
+            left = min(left, 100)
+            if code == 0 and not total:
+                total = left + 1
+            last_left = left
+            done = code == 0 and left == 0
+            ctl.emit(f'UFW1 sample {code} {left} 0 {total}')
+            if ctl.line(10000) != 'finish':
+                raise OSError(errno.EPROTO, 'expected finish')
+            if done:
+                st = g.save(fid)
+                if st:
+                    raise OSError(errno.EIO, f'save failed ({st})')
+                # Leave the TA idle, so the next session finds the sensor armed.
+                g.cancel()
+                ctl.emit('UFW1 cleaned')
+                ctl.emit(f'UFF1 result 0 {fid}')
+                return
+            wait_finger_up(g, ctl, 10)
+            ctl.emit('UFW1 idle')
+        raise OSError(errno.ECANCELED, 'too many samples')
+    except BaseException:
+        g.cancel()
+        raise
+
+
+def wait_finger_up(g, ctl, seconds):
+    end = time.monotonic() + seconds
+    while time.monotonic() < end:
+        if ctl.poll_line(0) is not None:
+            raise OSError(errno.EPROTO, 'command while waiting for lift')
+        for ev in events(g, 0.5):
+            if ev['mask'] & gfqsee.MASK_FINGER_UP:
+                return
+
+
+def do_verify(g, ctl):
+    def arm():
+        st = g.authenticate()
+        if st:
+            raise OSError(errno.EIO, f'authenticate refused ({st})')
+    arm()
+    result = None  # (code, fid)
+    try:
+        ctl.emit('UFW1 standby')
+        down = False
+        while not down:
+            cmd = ctl.poll_line(0)
+            if cmd == 'suspend':
+                g.cancel()
+                ctl.emit('UFW1 suspended')
+                while ctl.line(24 * 3600 * 1000) != 'resume':
+                    pass
+                arm()
+                ctl.emit('UFW1 resumed')
+                continue
+            if cmd is not None:
+                raise OSError(errno.EPROTO, f'unexpected {cmd!r} in standby')
+            for ev in events(g, 0.5):
+                if ev['mask'] & (gfqsee.MASK_FINGER_DOWN | gfqsee.MASK_IMAGE) or ev['status']:
+                    down = True
+                result = result or sample_result(ev)
+        ctl.emit('UFW1 down')
+        while True:
+            cmd = ctl.line(15000)
+            if cmd == 'suspend':
+                ctl.emit('UFW1 suspend-busy')
+                continue
+            if cmd != 'capture':
+                raise OSError(errno.EPROTO, 'expected capture')
+            break
+        end = time.monotonic() + 3
+        while result is None and time.monotonic() < end:
+            for ev in events(g, 0.3):
+                result = result or sample_result(ev)
+        code, fid = result or (3, 0)
+        ctl.emit('UFW1 captured')
+        ctl.emit(f'UFW1 sample {code} 0 {fid} 0')
+        if ctl.line(10000) != 'finish':
+            raise OSError(errno.EPROTO, 'expected finish')
+        g.cancel()
+        if code:
+            wait_finger_up(g, ctl, 2.5)
+        ctl.emit('UFW1 cleaned')
+        ctl.emit(f'UFF1 result {code} {fid}')
+    except BaseException:
+        g.cancel()
+        raise
+
+
+def sample_result(ev):
+    if ev['status'] == gfqsee.GF_OK and ev['fid'] and ev['mask'] & gfqsee.MASK_IMAGE:
+        return (0, ev['fid'])
+    if ev['status'] == gfqsee.GF_NOT_MATCH:
+        return (1, 0)
+    if ev['status'] or ev['mask'] & gfqsee.MASK_IMAGE:
+        return (3, 0)
+    return None
+
+
+def main():
+    os.environ.pop('PYTHONPATH', None)
+    args = sys.argv[1:]
+    if args and args[0].startswith('--project='):
+        args = args[1:]
+    if not args:
+        err('usage: gf5288-worker <probe|open|list|delete|enroll|verify> [firmware] [id]')
+        return 1
+    op = args[0]
+    records = os.fdopen(os.dup(1), 'w', closefd=True)
+    os.dup2(2, 1)
+    for s in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
+        signal.signal(s, on_signal)
+    ctl = Control(records)
+    g = None
+    try:
+        g = gfqsee.Goodix(log=err)
+        g.start()
+        if op in ('probe', 'open'):
+            ctl.emit('UFF1 result 0 0')
+        elif op == 'list':
+            for fid in g.enumerate()[:TEMPLATES]:
+                ctl.emit(f'UFF1 item {fid}')
+            ctl.emit('UFF1 result 0 0')
+        elif op == 'delete':
+            fid = int(args[2]) if len(args) > 2 else 0
+            if not 0 < fid < 1 << 32:
+                raise OSError(errno.EINVAL, 'template id')
+            st = g.remove(fid)
+            if st:
+                raise OSError(errno.EIO, f'remove failed ({st})')
+            ctl.emit('UFF1 result 0 0')
+        elif op == 'enroll':
+            do_enroll(g, ctl)
+        elif op == 'verify':
+            do_verify(g, ctl)
+        else:
+            raise OSError(errno.EINVAL, f'unknown operation {op!r}')
+        return 0
+    except Stop:
+        return 1
+    except (OSError, ValueError) as e:
+        err(op, 'failed:', e)
+        return 1
+    finally:
+        if g is not None:
+            g.close()
+        try:
+            records.close()
+        except OSError:
+            pass
+
+
+if __name__ == '__main__':
+    sys.exit(main())

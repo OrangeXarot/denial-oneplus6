@@ -1,0 +1,54 @@
+#!/bin/bash
+# OnePlus 6 (unofficial port): replaces /usr/lib/dmail/modem-setup through
+# BindReadOnlyPaths in dmail.service.d/enchilada.conf. With the postmarketOS
+# kernel the modem remoteproc is named 4080000.remoteproc, not "modem", and
+# enchilada-modem.service already starts it (rmtfs + tqftpserv). Here we only
+# wait for the modem to run, expose its QMI services (NAS = QRTR service 3)
+# and read the SIM.
+set -euo pipefail
+mss=
+for _ in {1..150}; do
+	for p in /sys/class/remoteproc/remoteproc*; do
+		[[ $(<"$p/name") == 4080000.remoteproc ]] && mss=$p
+	done
+	[[ -n $mss ]] && break
+	sleep 0.2
+done
+[[ -n $mss ]] || { echo "modem-setup: no modem remoteproc" >&2; exit 1; }
+if [[ $(<"$mss/state") == crashed ]]; then echo stop > "$mss/state"; sleep 1; fi
+echo disabled > "$mss/coredump" 2>/dev/null || true
+systemctl start rmtfs.service tqftpserv.service
+[[ $(<"$mss/state") == offline ]] && echo start > "$mss/state"
+nas=
+for _ in {1..150}; do
+	qrtr-lookup | awk '$1 == 3 { up = 1 } END { exit !up }' && { nas=1; break; }
+	sleep 0.2
+done
+[[ -n $nas ]] || { echo "modem-setup: no QMI NAS service after 30 s" >&2; exit 1; }
+# The modem can come up with TIM's APN in the profile it attaches to LTE with,
+# whatever the SIM; other carriers refuse it and the phone stays on 3G. A
+# change does not outlive a restart, so look at every start. An empty APN lets
+# the network give its own.
+if command -v qmicli >/dev/null; then
+	attach=$(timeout 5 qmicli -d qrtr://0 --wds-get-lte-attach-pdn-list 2>/dev/null |
+		sed -n "s/.*Current list: '\([0-9]*\).*/\1/p") || true
+	if [[ -n $attach ]] && timeout 5 qmicli -d qrtr://0 --wds-get-profile-list=3gpp 2>/dev/null |
+		awk -v n="[$attach]" '$1 ~ /^\[/ { on = $1 == n } on && /wap\.tim\.it/ { hit = 1 } END { exit !hit }'; then
+		timeout 5 qmicli -d qrtr://0 --wds-modify-profile="3gpp,$attach,apn=,pdp-type=IPV4V6" >/dev/null ||
+			echo "modem-setup: the LTE attach APN did not change" >&2
+	fi
+fi
+# The UIM reads the SIM well after NAS is up (no ATR yet). dmail reported
+# no-sim and, started that early, sometimes never saw the card: wait for it
+# (asking the UIM for its status also gets the card read). dmail gives this
+# script 60 s in all and does not start the modem again after that, so a phone
+# without a SIM must end the wait well before.
+if command -v qmicli >/dev/null; then
+	while ((SECONDS < 40)); do
+		timeout 5 qmicli -d qrtr://0 --uim-get-card-status 2>/dev/null |
+			grep -q "Card state: 'present'" && exit 0
+		sleep 2
+	done
+	echo "modem-setup: no SIM card after $SECONDS s, starting anyway" >&2
+fi
+exit 0

@@ -1,0 +1,8 @@
+#!/bin/sh
+# OnePlus 6: the imx371 (front) and imx376 (second rear) drivers start with horizontal_flip=1 and vertical_flip=1,
+# which braun does not expect: their photos came out upside down. Turn both off.
+for d in /sys/class/video4linux/v4l-subdev*; do
+    grep -qE "^imx3(71|76)" "$d/name" 2>/dev/null || continue
+    v4l2-ctl -d "/dev/${d##*/}" -c horizontal_flip=0,vertical_flip=0
+done
+exit 0

@@ -1,0 +1,18 @@
+# OnePlus 6 (enchilada, SDM845), port non ufficiale: Denial non ha un device
+# file per questo telefono. Modem Qualcomm su QMI/qrtr, dati via IPA (rmnet_ipa0).
+[data]
+ipa_netdev = "rmnet_ipa0"
+# IPA v3.5.1 (SDM845): QMAPv4 (dmail 2026.12.19+ supports it for IPA < v4.5); v5 passed no traffic.
+qmap = "v4"
+dl_datagrams = 32
+dl_datagram_size = 16384
+mtu_max = 16384
+
+[data.dpm]
+ep_type = "embedded"
+iface = 1
+# Seen from the modem: rx is the endpoint the phone sends on (AP_MODEM_TX, 2)
+# and tx the one it receives on (AP_MODEM_RX, 10). Swapped, the data session
+# comes up but no packet ever passes.
+rx = 2
+tx = 10

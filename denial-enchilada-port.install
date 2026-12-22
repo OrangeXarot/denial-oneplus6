@@ -1,0 +1,25 @@
+_units=(enchilada-modem.service enchilada-rtc.service enchilada-rtc-save.timer
+        gf5288-storage.service plymouth-powerkey.service dmail.service steinerd.service
+        enchilada-gatekeeper.socket)
+
+post_install() {
+  systemctl daemon-reload >/dev/null 2>&1 || true
+  # One at a time: a unit missing on this system must not keep the others off.
+  for _u in "${_units[@]}"; do systemctl enable "$_u" >/dev/null 2>&1 || true; done
+  # pmOS 7.1 kernel has no Landlock: pacman's filesystem sandbox must be off there.
+  if ! grep -q '^DisableSandboxFilesystem' /etc/pacman.conf; then
+    sed -i 's/^#DisableSandboxFilesystem/DisableSandboxFilesystem/' /etc/pacman.conf
+  fi
+  echo ">> OnePlus 6 port installed. Device firmware is NOT included:"
+  echo ">> install firmware-oneplus-sdm845 (postmarketOS) or copy it from the phone."
+}
+
+post_upgrade() {
+  systemctl daemon-reload >/dev/null 2>&1 || true
+  # One at a time: a unit missing on this system must not keep the others off.
+  for _u in "${_units[@]}"; do systemctl enable "$_u" >/dev/null 2>&1 || true; done
+}
+
+pre_remove() {
+  systemctl disable "${_units[@]}" >/dev/null 2>&1 || true
+}

@@ -1,0 +1,58 @@
+From abba49c54f1d9129a34f9bfb4454c10fad98b954 Mon Sep 17 00:00:00 2001
+From: OnePlus 6 Denial port <enchilada-port@localhost>
+Date: Tue, 22 Dec 2026 21:38:19 +0100
+Subject: [PATCH 14/15] media: i2c: imx376: try the first read again
+
+In 1 of 73 boots of a OnePlus 6 the first read of the chip id timed out on
+the CCI bus ("master 1 queue 0 timeout"), the probe failed and the camera
+was missing until the next boot. Power the sensor off and on again and
+retry, up to three times in all.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ drivers/media/i2c/imx376.c | 24 +++++++++++++++++-------
+ 1 file changed, 17 insertions(+), 7 deletions(-)
+
+diff --git a/drivers/media/i2c/imx376.c b/drivers/media/i2c/imx376.c
+index b3404fb11..689ef97a6 100644
+--- a/drivers/media/i2c/imx376.c
++++ b/drivers/media/i2c/imx376.c
+@@ -1356,7 +1356,7 @@ static int imx376_probe(struct i2c_client *client)
+ 	struct v4l2_fwnode_endpoint ep = {
+ 		.bus_type = V4L2_MBUS_CSI2_DPHY
+ 	};
+-	int ret;
++	int ret, tries;
+ 	u32 val = 0;
+ 
+ 	imx376 = devm_kzalloc(&client->dev, sizeof(*imx376), GFP_KERNEL);
+@@ -1446,13 +1446,23 @@ static int imx376_probe(struct i2c_client *client)
+ 	/* Initialize subdev */
+ 	v4l2_i2c_subdev_init(&imx376->sd, client, &imx376_subdev_ops);
+ 
+-	/* Will be powered off via pm_runtime_idle */
+-	ret = imx376_power_on(&client->dev);
+-	if (ret)
+-		goto error_endpoint_free;
++	/*
++	 * Will be powered off via pm_runtime_idle. Now and then the first read
++	 * after the power-up times out: power the sensor up again.
++	 */
++	for (tries = 3; tries; tries--) {
++		ret = imx376_power_on(&client->dev);
++		if (ret)
++			goto error_endpoint_free;
++
++		/* Check module identity */
++		ret = imx376_identify_module(imx376);
++		if (ret != -ETIMEDOUT || tries == 1)
++			break;
+ 
+-	/* Check module identity */
+-	ret = imx376_identify_module(imx376);
++		imx376_power_off(&client->dev);
++		usleep_range(5000, 6000);
++	}
+ 	if (ret)
+ 		goto error_identify;
+ 

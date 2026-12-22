@@ -1,0 +1,176 @@
+#!/usr/bin/python3 -I
+# SPDX-License-Identifier: LGPL-2.1-or-later
+# Local OnePlus 6 (enchilada) port: answers the gfp5288 trusted app's
+# callbacks through the fpc-qsee driver's listener device: its files
+# (listener 0xa, fs; 0x7000, gpfs) under /var/lib/gf5288 and its RPMB frames
+# (0x2000) to the UFS RPMB well-known LUN. RPMB key programming is refused.
+# GF5288_DEBUG=1 logs every file operation.
+import os, struct, sys, errno, fcntl, time
+ROOT = os.environ.get('GF_ROOT', '/var/lib/gf5288')
+DEBUG = os.environ.get('GF5288_DEBUG') == '1'
+for _ in range(300):
+    try:
+        dev = os.open('/dev/fpc_qsee_listener', os.O_RDWR | os.O_CLOEXEC)
+        break
+    except FileNotFoundError:
+        time.sleep(0.1)
+else:
+    sys.exit('gf5288-storage: /dev/fpc_qsee_listener did not appear')
+fds = {}; last_err = [0]
+def path(raw):
+    p = raw.split(b'\0', 1)[0].decode('latin1')
+    full = os.path.normpath(ROOT + '/' + p.lstrip('/'))
+    if full != ROOT and not full.startswith(ROOT + '/'):
+        raise PermissionError(errno.EPERM, 'path outside the storage root')
+    return p, full
+def log(*a):
+    if DEBUG: print(*a, flush=True)
+def note(*a): print(*a, flush=True)
+def fs(b):
+    op = struct.unpack_from('<I', b)[0]
+    def r(v, extra=b''): return struct.pack('<Ii', op, v) + extra
+    try:
+        if op in (0x202, 0x206):
+            p, f = path(b[4:260]); fl = struct.unpack_from('<I', b, 260)[0]
+            os.makedirs(os.path.dirname(f), exist_ok=True)
+            fd = os.open(f, fl | (os.O_CREAT|os.O_TRUNC|os.O_WRONLY if op == 0x206 else 0), 0o600)
+            log(f'fs open {p} flags {fl:#x} -> {fd}'); return r(fd)
+        if op == 0x207:
+            fd, n = struct.unpack_from('<iI', b, 4); d = os.read(fd, min(n, 20000))
+            log(f'fs read fd {fd} {n} -> {len(d)}')
+            return struct.pack('<I', op) + d.ljust(20000, b'\0') + struct.pack('<i', len(d))
+        if op == 0x208:
+            fd = struct.unpack_from('<i', b, 4)[0]; n = struct.unpack_from('<I', b, 20008)[0]
+            w = os.write(fd, b[8:8+n]); log(f'fs write fd {fd} {n} -> {w}'); return r(w)
+        if op == 0x209:
+            fd = struct.unpack_from('<i', b, 4)[0]; os.close(fd); log(f'fs close {fd}'); return r(0)
+        if op == 0x20a:
+            fd, off, wh = struct.unpack_from('<iiI', b, 4); return r(os.lseek(fd, off, wh))
+        if op == 0x216:
+            os.fsync(struct.unpack_from('<i', b, 4)[0]); return r(0)
+        if op in (0x20c, 0x213):
+            p, f = path(b[4:260]); os.unlink(f); log(f'fs remove {p}'); return r(0)
+        if op == 0x210:
+            p, f = path(b[4:260]); os.makedirs(f, exist_ok=True); log(f'fs mkdir {p}'); return r(0)
+        if op == 0x21c:
+            log(f'fs errno -> {last_err[0]}'); return r(last_err[0])
+        note(f'fs UNKNOWN op {op:#x}'); last_err[0] = errno.ENOSYS; return r(-1)
+    except OSError as e:
+        last_err[0] = e.errno
+        # The TA probes every template slot; a missing one is expected.
+        (log if e.errno == errno.ENOENT else note)(f'fs op {op:#x} failed {e}')
+        return r(-1)
+def gpfs(b):
+    op = struct.unpack_from('<I', b)[0]
+    if op == 12:
+        log('gpfs version'); return struct.pack('<IiI', op, 0, 2)
+    kind = op % 4
+    p, f = path(b[4:260])
+    try:
+        if kind == 0:
+            off, n = struct.unpack_from('<iI', b, 260)
+            with open(f, 'rb') as h: h.seek(off); d = h.read(min(n, 512000))
+            log(f'gpfs read {p} @{off} {n} -> {len(d)}')
+            return struct.pack('<IiI', op, 0, len(d)) + d
+        if kind == 1:
+            off, n, bak = struct.unpack_from('<iII', b, 260)
+            os.makedirs(os.path.dirname(f), exist_ok=True)
+            if bak and os.path.exists(f): os.replace(f, f + '.bak') if False else open(f + '.bak', 'wb').write(open(f, 'rb').read())
+            with open(f, 'r+b' if os.path.exists(f) else 'wb') as h: h.seek(off); h.write(b[272:272+n])
+            log(f'gpfs write {p} @{off} {n} bak {bak}'); return struct.pack('<IiI', op, 0, n)
+        if kind == 2:
+            os.unlink(f); log(f'gpfs delete {p}'); return struct.pack('<Ii', op, 0)
+        p2, f2 = path(b[260:516]); os.rename(f, f2); log(f'gpfs rename {p} {p2}'); return struct.pack('<Ii', op, 0)
+    except OSError as e:
+        note(f'gpfs op {op} {p} failed {e}'); return struct.pack('<IiI', op, e.errno, 0)
+# RPMB relay. TZ builds and authenticates every frame; we only carry them to
+# the UFS RPMB well-known LUN. Allowed: counter read (0x0002), authenticated
+# write (0x0003, user-approved 2026-12-20), authenticated read (0x0004).
+# Key programming (0x0001) is ALWAYS refused.
+import ctypes
+RPMB_DEV = '/dev/bsg/0:0:0:49476'
+SG_IO = 0x2285
+SGV4 = '<iIIIQQIIIIQIIIIQQIIQIIIIIIIIiiQII'
+def scsi(cdb, buf, to_dev):
+    for i in range(3):
+        try: return scsi1(cdb, buf, to_dev)
+        except OSError as e:
+            if 'UA' not in str(e) or i == 2: raise
+            log('rpmb: unit attention, retry')
+def scsi1(cdb, buf, to_dev):
+    c = ctypes.create_string_buffer(bytes(cdb), len(cdb)); sense = ctypes.create_string_buffer(96)
+    h = struct.pack(SGV4, ord('Q'), 0, 0, len(cdb), ctypes.addressof(c), 0, 0, 0, 0, 96, ctypes.addressof(sense),
+                    0, len(buf) if to_dev else 0, 0, 0 if to_dev else len(buf),
+                    ctypes.addressof(buf) if to_dev else 0, 0 if to_dev else ctypes.addressof(buf),
+                    10000, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0)
+    hb = bytearray(h)
+    fd = os.open(RPMB_DEV, os.O_RDWR)
+    try: fcntl.ioctl(fd, SG_IO, hb)
+    finally: os.close(fd)
+    r = struct.unpack(SGV4, hb)
+    info, dev_st, tr_st, drv_st = r[25], r[23], r[22], r[21]
+    if info and (sense.raw[2] & 0xf) == 6: raise OSError('UA')
+    if info: raise OSError(f'scsi info {info:#x} dev {dev_st:#x} tr {tr_st:#x} drv {drv_st:#x} sense {sense.raw[:18].hex()}')
+def sec_cdb(op, n): return bytes([op, 0xEC, 0x00, 0x01, 0, 0]) + struct.pack('>I', n) + b'\0\0'
+def rpmb(b):
+    cmd, nsec, rlen, roff, ver, rwc = struct.unpack_from('<6I', b)
+    frames = b[roff:roff + rlen]
+    types = [struct.unpack_from('>H', frames, i + 510)[0] for i in range(0, len(frames), 512)]
+    log(f'rpmb cmd {cmd:#x} sectors {nsec} req frames {len(types)} types {types} ver {ver} rwc {rwc}')
+    def refuse(why):
+        note('rpmb REFUSED:', why); return -1, struct.pack('<IiIII', cmd, -1, 0, 20, ver)
+    if 0x0001 in types:
+        return refuse('KEY PROGRAMMING frame - never relayed')
+    if cmd == 0x103:
+        return rpmb_write(cmd, nsec, frames, types, ver, rwc, refuse)
+    if cmd != 0x102 or not types or any(t not in (0x0002, 0x0004) for t in types):
+        return refuse('not a read')
+    if nsec * 512 + 20 > 20480 or len(types) != 1:
+        return refuse('unsupported size')
+    req = ctypes.create_string_buffer(bytes(frames[:512]), 512)
+    rsp = ctypes.create_string_buffer(nsec * 512)
+    try:
+        scsi(sec_cdb(0xB5, 512), req, True)
+        scsi(sec_cdb(0xA2, nsec * 512), rsp, False)
+    except OSError as e:
+        return refuse(str(e))
+    res = [struct.unpack_from('>H', rsp.raw, i + 508)[0] for i in range(0, nsec * 512, 512)]
+    log(f'rpmb read ok, results {set(res)} resp type {struct.unpack_from(">H", rsp.raw, 510)[0]:#x}')
+    return 0, struct.pack('<IiIII', cmd, 0, nsec * 512, 20, ver) + rsp.raw
+def rpmb_write(cmd, nsec, frames, types, ver, rwc, refuse):
+    if any(t != 0x0003 for t in types) or nsec != len(types) or not rwc or rwc > 32 or nsec % rwc:
+        return refuse(f'bad write request')
+    result_req = ctypes.create_string_buffer(b'\0' * 510 + b'\x00\x05', 512)
+    res = ctypes.create_string_buffer(512)
+    for t in range(nsec // rwc):
+        chunk = frames[t * rwc * 512:(t + 1) * rwc * 512]
+        wb = ctypes.create_string_buffer(bytes(chunk), len(chunk))
+        try:
+            scsi(sec_cdb(0xB5, len(chunk)), wb, True)
+            scsi(sec_cdb(0xB5, 512), result_req, True)
+            scsi(sec_cdb(0xA2, 512), res, False)
+        except OSError as e:
+            return refuse(str(e))
+        r = res.raw
+        log(f'rpmb WRITE {rwc} frames: result {struct.unpack_from(">H", r, 508)[0]:#x} wcnt {struct.unpack_from(">I", r, 500)[0]} type {struct.unpack_from(">H", r, 510)[0]:#x}')
+    return 0, struct.pack('<IiIII', cmd, 0, 512, 20, ver) + res.raw
+def reply(lid, data):
+    # The kernel gives up on a listener after 2 s; a late answer then gets
+    # EINVAL. Drop it and keep serving.
+    try:
+        os.write(dev, data)
+    except OSError as e:
+        note(f'gf5288-storage: answer to listener {lid:#x} dropped: {e}')
+note('gf5288-storage: serving, root', ROOT)
+while True:
+    m = os.read(dev, 8 + 516096)
+    lid, size = struct.unpack_from('<II', m); b = m[8:8+size]
+    if lid == 0x2000:
+        st, out = rpmb(b)
+        reply(lid, struct.pack('<Ii', lid, 0) + out)
+    elif lid in (0xa, 0x7000):
+        out = fs(b) if lid == 0xa else gpfs(b)
+        reply(lid, struct.pack('<Ii', lid, 0) + out)
+    else:
+        note(f'gf5288-storage: refused listener {lid:#x}')
+        reply(lid, struct.pack('<Ii', lid, -1) + b[:4])

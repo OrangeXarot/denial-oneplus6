@@ -1,0 +1,38 @@
+#!/usr/bin/python3
+# enchilada: during the boot splash, a press of the power key toggles between
+# the Miku animation and the systemd boot messages (plymouth hide-splash /
+# show-splash). Exits once Plymouth has quit. logind ignores the power key
+# (HandlePowerKey=ignore), so the press does nothing else.
+import glob, os, select, struct, subprocess, time
+
+EV = struct.Struct("llHHi")  # struct input_event on 64-bit
+KEY_POWER = 116
+
+def plymouth(*args):
+    return subprocess.run(["plymouth", *args], stdout=subprocess.DEVNULL,
+                          stderr=subprocess.DEVNULL).returncode == 0
+
+dev = None
+for _ in range(30):
+    found = glob.glob("/dev/input/by-path/*pwrkey-event")
+    if found:
+        dev = found[0]
+        break
+    time.sleep(1)
+if dev is None:
+    raise SystemExit("no power key device")
+
+fd = os.open(dev, os.O_RDONLY | os.O_NONBLOCK)
+shown = True
+while plymouth("--ping"):
+    if not select.select([fd], [], [], 1.0)[0]:
+        continue
+    try:
+        data = os.read(fd, EV.size * 64)
+    except BlockingIOError:
+        continue
+    for off in range(0, len(data) - EV.size + 1, EV.size):
+        _, _, etype, code, value = EV.unpack_from(data, off)
+        if etype == 1 and code == KEY_POWER and value == 1:
+            shown = not shown
+            plymouth("show-splash" if shown else "hide-splash")
