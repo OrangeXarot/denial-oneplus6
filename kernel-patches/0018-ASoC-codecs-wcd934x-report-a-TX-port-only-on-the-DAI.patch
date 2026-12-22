@@ -1,0 +1,70 @@
+From 422f23f21ff097f474913461691eb3b31e034f26 Mon Sep 17 00:00:00 2001
+From: OnePlus 6 Denial port <enchilada-port@localhost>
+Date: Tue, 22 Dec 2026 23:17:43 +0100
+Subject: [PATCH 18/18] ASoC: codecs: wcd934x: report a TX port only on the DAI
+ that owns it
+
+The AIF1, AIF2 and AIF3 capture mixers share one flag for each SLIM TX
+port, so a port enabled on one of them reads as enabled on all three.
+alsactl saves that, and restoring it gives every port to AIF1, the first
+one written. On the OnePlus 6 the bottom microphone then opens with three
+channels instead of one and records silence ("overflow error on TX port
+7"), and the DSP refuses the other two capture DAIs, which are left with
+no channels.
+
+Keep the id of the owning DAI instead of a flag, as wcd9335 does.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ sound/soc/codecs/wcd934x.c | 10 ++++++----
+ 1 file changed, 6 insertions(+), 4 deletions(-)
+
+diff --git a/sound/soc/codecs/wcd934x.c b/sound/soc/codecs/wcd934x.c
+index caca5cc25..0185d91f8 100644
+--- a/sound/soc/codecs/wcd934x.c
++++ b/sound/soc/codecs/wcd934x.c
+@@ -536,6 +536,7 @@ struct wcd934x_codec {
+ 	int rate;
+ 	u32 version;
+ 	u32 hph_mode;
++	/* id of the capture DAI that owns the port, 0 (AIF1_PB) if none does */
+ 	u32 tx_port_value[WCD934X_TX_MAX];
+ 	u32 rx_port_value[WCD934X_RX_MAX];
+ 	int sido_input_src;
+@@ -3760,11 +3761,12 @@ static int slim_tx_mixer_get(struct snd_kcontrol *kc,
+ 	struct snd_soc_dapm_context *dapm = snd_soc_dapm_kcontrol_to_dapm(kc);
+ 	struct device *dev = snd_soc_dapm_to_dev(dapm);
+ 	struct wcd934x_codec *wcd = dev_get_drvdata(dev);
++	struct snd_soc_dapm_widget *widget = snd_soc_dapm_kcontrol_to_widget(kc);
+ 	struct soc_mixer_control *mixer =
+ 			(struct soc_mixer_control *)kc->private_value;
+ 	int port_id = mixer->shift;
+ 
+-	ucontrol->value.integer.value[0] = wcd->tx_port_value[port_id];
++	ucontrol->value.integer.value[0] = wcd->tx_port_value[port_id] == widget->shift;
+ 
+ 	return 0;
+ }
+@@ -3783,8 +3785,8 @@ static int slim_tx_mixer_put(struct snd_kcontrol *kc,
+ 	int dai_id = widget->shift;
+ 	int port_id = mixer->shift;
+ 
+-	/* only add to the list if value not set */
+-	if (enable == wcd->tx_port_value[port_id])
++	/* only add to the list if the port is not in this DAI's list already */
++	if (enable == (wcd->tx_port_value[port_id] == dai_id))
+ 		return 0;
+ 
+ 	if (enable) {
+@@ -3809,7 +3811,7 @@ static int slim_tx_mixer_put(struct snd_kcontrol *kc,
+ 			return 0;
+ 	 }
+ 
+-	wcd->tx_port_value[port_id] = enable;
++	wcd->tx_port_value[port_id] = enable ? dai_id : 0;
+ 	snd_soc_dapm_mixer_update_power(widget->dapm, kc, enable, update);
+ 
+ 	return 1;
+-- 
+2.56.1
+

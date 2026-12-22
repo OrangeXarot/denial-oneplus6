@@ -53,22 +53,14 @@ To settle:
   `sony,imx519` and `onnn,lc898217xc` in this tree.
 - 0013 and the braun change have to land together.
 
-## 4. Voice calls on SDM845 (hold)
+## 4. Voice calls on SDM845
 
-Patches 0003-0006. A call was heard on the loudspeaker. The earpiece was
-silent before 0005; since then its stream runs, but nobody has listened to a
-call. The microphone has never been checked with a person on the other end.
+Patches 0003-0006. Real calls work: earpiece, loudspeaker and microphone, with
+both sides hearing each other, placed and received, from the lock screen too.
 
 0003 and 0005 touch q6voice for every phone that uses it (vili, hawao): a CVD
 of 2.4 or newer gets the same parameters as before, but every back end is now
 triggered. It needs a test on one of them.
-
-Separate from this series: in 8 of 57 boots the ADSP refused the first start
-of SLIMBUS_1_TX and SLIMBUS_2_TX ("cmd = 0x100e5 returned error = 0x9",
-ADSP_EALREADY) and the microphone records zeros until a reboot. It happens
-without the voice patches too (5 of 22 boots). Tried without success: stopping
-the port and starting it again, keeping the SLIMbus controller awake. Opening
-the port at 5.8 s worked in both boots tried. Cause unknown.
 
 ## 5. Goodix GF5288 fingerprint through QSEECOM (hold)
 
@@ -78,3 +70,30 @@ Pixel 5a's sensor. Done but only compiled: the bring-up messages are debug
 ones, and FPC_QSEE_IOC_WAIT_IRQ reports an interrupt once (the overnight
 drain fixed in `gfqsee.py` came from it staying pending). The Pixel 5a's
 worker has to be checked against that.
+
+## 6. Vibration motor
+
+Patches 0016-0017. The postmarketOS driver for the PMI8998 haptics, by Casey
+Connolly, with the limits read from the device tree. At the driver's fixed
+3.6 V and 400 mA the motor stuttered, with an overload about every 20 ms; at
+the stock 2088 mV and 800 mA there are none. Tested through the evdev force
+feedback interface and by an incoming call.
+
+To settle: keep the original commit and authorship; put the binding in a
+patch of its own.
+
+## 7. ASoC: wcd934x: report a TX port only on the DAI that owns it
+
+Patch 0018. In 8 of 57 boots the bottom microphone recorded zeros and the
+ADSP refused SLIMBUS_1_TX and SLIMBUS_2_TX ("cmd = 0x100e5 returned error =
+0x9"). The three AIFn_CAP mixers share one flag for each port, so `alsactl
+store` can save a port as enabled on all three. The restore then gives all of
+them to AIF1: three channels on SLIMBUS_0_TX, none on the other two.
+
+To reproduce on any wcd934x with more than one capture DAI in use: `alsactl
+store`, switch the ports off, `alsactl restore`, record. With the patch the
+same steps record sound, and each port is saved once. wcd9335 already keeps
+the id of the DAI. Checked against linux-next on 2026-12-22: not fixed there.
+
+Not explained: why the saved file has the ports enabled only after some
+shutdowns.

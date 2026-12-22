@@ -12,12 +12,12 @@ An unofficial port of [Denial Mobile](https://denialwm.org/) (Arch Linux ARM wit
 | Wi-Fi, Bluetooth | Works | |
 | Mobile data (4G) | Works | |
 | SMS | Works | |
-| Calls | Works on a test kernel | Earpiece, loudspeaker, microphone and incoming calls tried in real calls. Calls drop to 3G: no VoLTE |
-| Speaker, microphone | Partial | The microphone is dead in some boots |
+| Calls | Works | Earpiece, loudspeaker, microphone and incoming calls tried in real calls, on the lock screen too. Calls drop to 3G: no VoLTE |
+| Speaker, microphone | Works | |
 | Cameras (main, second rear, front) | Works | Colours checked under warm light only |
 | Fingerprint | Works | Enrol in Settings, unlock from the lock screen |
 | Storage encryption | Works | Protected by the PIN only, without the phone's secure hardware |
-| Vibration | In progress | The driver runs; the patch is not in this repository yet |
+| Vibration | Works | |
 | Battery life in standby | Not measured | |
 
 ## Known problems
@@ -25,16 +25,18 @@ An unofficial port of [Denial Mobile](https://denialwm.org/) (Arch Linux ARM wit
 Measured by rebooting the phone automatically, over and over:
 
 - **Hang at boot:** 4 of 57 boots stopped about 11 seconds in. With Wi-Fi started later there were none in 47, so Wi-Fi start-up is the main suspect. That workaround is not in the package yet.
-- **Dead microphone:** 8 of those 57 boots, until the next reboot. It mostly happens when audio starts early in the boot.
+- **Audio DSP crash:** if the audio DSP restarts, the microphone stays off until the next reboot.
 - **Display errors at boot:** a few boots in a hundred. Cause unknown.
 - **Incoming call not shown:** happens when the modem service starts late. Fixed by `phonewave-patches/0002`.
 - **CPU cluster sleep is switched off** (`kernel-patches/0002`). With it on, the phone hangs within minutes of load. The cost in battery is not known.
+
+Fixed: the microphone was dead in 8 of those 57 boots. The codec driver reported each microphone channel as enabled on three inputs, `alsactl` saved that, and restoring it at boot gave the bottom microphone the wrong channel. `kernel-patches/0018` fixes the driver, and the audio profile in this package avoids the problem on kernels without it.
 
 ## What is in here
 
 | Path | Contents |
 | --- | --- |
-| `kernel-patches/` | Patches for linux-perpetua, branch `perpetua/v7.3` at `5cdfaa548`. Apply in order: Bluetooth, CPU cluster, calls (`0003`-`0006`), cameras (`0007`-`0015`) |
+| `kernel-patches/` | Patches for linux-perpetua, branch `perpetua/v7.3` at `5cdfaa548`. Apply in order: Bluetooth, CPU cluster, calls (`0003`-`0006`), cameras (`0007`-`0015`), vibration (`0016`-`0017`), microphone (`0018`) |
 | `kernel-patches/fingerprint/` | The Goodix fingerprint sensor. Works, but is not ready for upstream |
 | `phonewave-patches/` | Fixes for [phonewave](https://github.com/denialwm/phonewave): dark camera previews and incoming calls |
 | `files/`, `PKGBUILD` | The device package: modem, audio, sensors, clock, cameras, fingerprint |

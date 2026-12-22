@@ -13,8 +13,10 @@ Nothing here has been published. Before any of it goes out:
 | linux-perpetua 1: Bluetooth | `enchilada-series` 0001 | yes |
 | linux-perpetua 2: cluster power-down | 0002 | yes, as a workaround |
 | linux-perpetua 3: cameras | 0007-0015 | nearly: authorship |
-| linux-perpetua 4: voice calls | 0003-0006 | no: earpiece and microphone unheard |
+| linux-perpetua 4: voice calls | 0003-0006 | nearly: needs a test on another q6voice phone |
 | linux-perpetua 5: fingerprint | `kernel-patches/fingerprint` | no: needs a clean-up |
+| linux-perpetua 6: vibration | 0016-0017 | nearly: authorship, separate binding |
+| linux-perpetua 7: microphone | 0018 | yes |
 | phonewave 1: braun dark tint | `braun-dark-tint` | nearly: the user has to look at it |
 | phonewave 2: OnePlus 6 userspace | this package | no: agree on the shape first |
 
