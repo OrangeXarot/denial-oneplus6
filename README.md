@@ -18,6 +18,7 @@ An unofficial port of [Denial Mobile](https://denialwm.org/) (Arch Linux ARM wit
 | Fingerprint | Works | Enrol in Settings, unlock from the lock screen |
 | Storage encryption | Works | Protected by the PIN only, without the phone's secure hardware |
 | Vibration | Works | |
+| Screen recording | Works | Needs the kernel, phonewave and Denial patches below, or it stutters and stopping it can hang the phone |
 | Sleep | Works | Suspends by itself on battery once "Sleep when idle" is on in Settings. A call wakes it (tried); an SMS should too (not tried) |
 | Battery life in standby | Partly measured | About 29 mA asleep, about 60 mA awake with the screen off. No overnight figure yet |
 
@@ -37,14 +38,17 @@ Fixed since the first version (the boot counts are from 57 automatic reboots on 
 - **Hang about 11 seconds into the boot (4 boots).** The Wi-Fi driver hands a piece of memory to the firmware with a secure call, and while the modem is running that call sometimes freezes the whole phone. In a loop with the modem running it froze after 16 to 22 rounds; with the modem off, 999 rounds passed. `kernel-patches/0002`-`0004` hand the memory over before the modem starts, and this package keeps that order. Not yet confirmed over many normal boots.
 - **Fingerprint sensor going deaf** after a match or a few minutes: the worker now resets the sensor once before it listens.
 - **No sleep after the USB cable was pulled:** the USB controller does not notice, so a small service tells it.
+- **Stopping a screen recording stopped apps from opening, or hung the phone.** The video driver ended the stream with an empty buffer at a made-up address, which this phone's firmware rejects. Fixed by `kernel-patches/0025`-`0027`.
+- **Screen recordings stuttered.** Two causes. The recorder froze for up to 0.8 s when something moved after a still moment (`phonewave-patches/0003`), and the shell showed some frames in a way recordings could not read (`denial-patches/0001`). In the same test, 504 frames were recorded instead of 365. **An update of the `screen-record` or `denial` package undoes these two** until they are accepted upstream.
 
 ## What is in here
 
 | Path | Contents |
 | --- | --- |
-| `kernel-patches/` | Patches for linux-perpetua (7.3.10), branch `perpetua/v7.3` at `a3529d729`. Apply in order: microphone (`0001`), hang at boot (`0002`-`0004`), sleep (`0005`-`0007`), calls (`0008`-`0013`), vibration (`0014`-`0018`), cameras (`0019`-`0022`), waking on a call (`0023`, by Filippo Falezza, from linux-perpetua PR 250). The camera and Bluetooth drivers are already in that branch |
+| `kernel-patches/` | Patches for linux-perpetua (7.3.10), branch `perpetua/v7.3` at `a3529d729`. Apply in order: microphone (`0001`), hang at boot (`0002`-`0004`), sleep (`0005`-`0007`), calls (`0008`-`0013`), vibration (`0014`-`0019`), cameras (`0020`-`0023`), waking on a call (`0024`, by Filippo Falezza, from linux-perpetua PR 250), stopping a video encode (`0025`-`0027`). The camera and Bluetooth drivers are already in that branch |
 | `kernel-patches/fingerprint/` | The Goodix fingerprint sensor. Works, but is not ready for upstream |
-| `phonewave-patches/` | Fixes for [phonewave](https://github.com/denialwm/phonewave): dark camera previews and incoming calls |
+| `phonewave-patches/` | Fixes for [phonewave](https://github.com/denialwm/phonewave): dark camera previews, incoming calls and the screen recorder |
+| `denial-patches/` | A fix for [Denial](https://github.com/denialwm/denial) 0.7.8: frames missing from screen recordings |
 | `files/`, `PKGBUILD` | The device package: modem, audio, sensors, clock, cameras, fingerprint, sleep |
 | `pr-drafts/` | Notes for proposing the changes upstream |
 
@@ -87,7 +91,7 @@ These are working notes, not a tested guide. If you try them, please open an iss
 
 - The [Denial project](https://github.com/denialwm): the shell, Perpetua and phonewave.
 - [postmarketOS](https://postmarketos.org/) and the sdm845-mainline developers: the vibration driver and much of what is known about this phone.
-- The vibration driver comes from postmarketOS and was written by Casey Connolly. Each imported driver names its original authors in its source.
+- The vibration driver is by David Heidelberg and Casey Connolly, from the SDM845 mainline tree. Each imported driver names its original authors in its source.
 - [szwusoari](https://github.com/szwusoari): the OnePlus 6 support in linux-perpetua, cameras included.
 - Developed by [OrangeXarot](https://github.com/OrangeXarot) with Claude Code.
 

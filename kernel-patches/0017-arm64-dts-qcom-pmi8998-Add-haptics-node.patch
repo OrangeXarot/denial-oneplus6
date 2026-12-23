@@ -1,0 +1,42 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: David Heidelberg <david@ixit.cz>
+Date: Mon, 30 Nov 2026 01:13:51 +0100
+Subject: [PATCH] arm64: dts: qcom: pmi8998: Add haptics node
+
+Add the haptics module of the PMI8998 PMIC. It stays disabled until a
+board configures its actuator.
+
+Co-developed-by: Casey Connolly <casey@connolly.tech>
+Signed-off-by: Casey Connolly <casey@connolly.tech>
+Signed-off-by: David Heidelberg <david@ixit.cz>
+(cherry picked from commit 2b679052b8ca6cd552bfec74448a25ebc6563b0f
+ https://gitlab.com/sdm845-mainline/linux)
+---
+ arch/arm64/boot/dts/qcom/pmi8998.dtsi | 11 +++++++++++
+ 1 file changed, 11 insertions(+)
+
+diff --git a/arch/arm64/boot/dts/qcom/pmi8998.dtsi b/arch/arm64/boot/dts/qcom/pmi8998.dtsi
+index cd3f0790f..548960284 100644
+--- a/arch/arm64/boot/dts/qcom/pmi8998.dtsi
++++ b/arch/arm64/boot/dts/qcom/pmi8998.dtsi
+@@ -78,6 +78,17 @@ pmi8998_lpg: pwm {
+ 			status = "disabled";
+ 		};
+ 
++		pmi8998_haptics: haptics@c000 {
++			compatible = "qcom,pmi8998-haptics";
++			reg = <0xc000>;
++
++			interrupts = <0x3 0xc0 0x0 IRQ_TYPE_EDGE_BOTH>,
++				     <0x3 0xc0 0x1 IRQ_TYPE_EDGE_BOTH>;
++			interrupt-names = "short", "play";
++
++			status = "disabled";
++		};
++
+ 		pmi8998_flash: led-controller@d300 {
+ 			compatible = "qcom,pmi8998-flash-led", "qcom,spmi-flash-led";
+ 			reg = <0xd300>;
+-- 
+2.98.0
+

@@ -1,0 +1,92 @@
+From 1275815f2a3e4b4c2a2a2e1d919b7a7d3bd0966f Mon Sep 17 00:00:00 2001
+From: OrangeXarot <OrangeXarot@users.noreply.github.com>
+Date: Wed, 23 Dec 2026 22:18:23 +0100
+Subject: [PATCH] captures: a recording gets the frames drawn between its
+ requests
+
+A capture reads composed frames, and frames went direct whenever no request
+was waiting. A recorder has none waiting while it handles the last frame, so
+the next frame went direct and its request could not read it: with the phone's
+app drawer open, about every second frame was missing from recordings.
+
+Frames now stay composed for 250 ms after an output capture.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ compositor/src/bin/deniald/output_scheduler.rs |  2 +-
+ .../bin/deniald/wayland_frontend/screencopy.rs | 18 ++++++++++++++++++
+ 2 files changed, 19 insertions(+), 1 deletion(-)
+
+diff --git a/compositor/src/bin/deniald/output_scheduler.rs b/compositor/src/bin/deniald/output_scheduler.rs
+index c9bf5d2e..2139187f 100644
+--- a/compositor/src/bin/deniald/output_scheduler.rs
++++ b/compositor/src/bin/deniald/output_scheduler.rs
+@@ -3175,7 +3175,7 @@ impl OutputScheduler {
+             events
+                 .wayland
+                 .as_ref()
+-                .is_some_and(|frontend| frontend.has_pending_screencopies())
++                .is_some_and(|frontend| frontend.captures_need_composition())
+                 || pipelines
+                     .iter()
+                     .any(|pipeline| pipeline.wake_modeset.is_some() || pipeline.wake_frame_pending),
+diff --git a/compositor/src/bin/deniald/wayland_frontend/screencopy.rs b/compositor/src/bin/deniald/wayland_frontend/screencopy.rs
+index 09831c73..77ff09a9 100644
+--- a/compositor/src/bin/deniald/wayland_frontend/screencopy.rs
++++ b/compositor/src/bin/deniald/wayland_frontend/screencopy.rs
+@@ -96,6 +96,10 @@ const SNAPSHOT_IDLE: Duration = Duration::from_secs(2);
+ /// belongs to a stream. Streams take the frames as they come: holding the
+ /// cursor back for each of them would hide it from the screen.
+ const CURSOR_FREE_STREAM_GAP: Duration = Duration::from_millis(250);
++/// How long after an output capture every frame is still composed. A recorder
++/// has no request waiting between two frames, and the frame drawn then would
++/// go direct, where the next request cannot read it.
++const CAPTURE_STREAM_GAP: Duration = Duration::from_millis(250);
+ 
+ pub(crate) struct OutputCompositeSource {
+     pub(crate) dmabuf: Dmabuf,
+@@ -670,6 +674,8 @@ pub(super) struct ScreencopyManager {
+     output_revisions: HashMap<OutputId, u64>,
+     /// When each output last served a capture without cursor.
+     cursor_free_served: HashMap<OutputId, Instant>,
++    /// When an output capture was last taken.
++    output_captured: Option<Instant>,
+ }
+ 
+ /// A capture source's snapshot textures, reused from capture to capture.
+@@ -714,6 +720,7 @@ impl ScreencopyManager {
+             snapshots: HashMap::new(),
+             output_revisions: HashMap::new(),
+             cursor_free_served: HashMap::new(),
++            output_captured: None,
+         }
+     }
+ }
+@@ -1790,6 +1797,16 @@ impl WaylandFrontend {
+         !self.screencopy.pending.is_empty()
+     }
+ 
++    /// Whether captures need composed frames: one waits, or an output was
++    /// captured so recently that its stream is about to ask again.
++    pub(crate) fn captures_need_composition(&self) -> bool {
++        self.has_pending_screencopies()
++            || self
++                .screencopy
++                .output_captured
++                .is_some_and(|captured| captured.elapsed() < CAPTURE_STREAM_GAP)
++    }
++
+     /// Adds what the waiting output captures need from the cursor.
+     pub(crate) fn screencopy_cursor_demand(&self, demand: &mut CaptureCursorDemand) {
+         if self.screencopy.pending.is_empty() {
+@@ -2274,6 +2291,7 @@ impl WaylandFrontend {
+             })();
+             match result {
+                 Ok(Some((texture, ready))) => {
++                    self.screencopy.output_captured = Some(now);
+                     if !wants_cursor {
+                         self.screencopy.cursor_free_served.insert(output, now);
+                     }
+-- 
+2.98.0
+

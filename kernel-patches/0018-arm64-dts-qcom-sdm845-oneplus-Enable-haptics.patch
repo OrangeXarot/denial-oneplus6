@@ -1,0 +1,52 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: David Heidelberg <david@ixit.cz>
+Date: Mon, 30 Nov 2026 01:13:52 +0100
+Subject: [PATCH] arm64: dts: qcom: sdm845-oneplus: Enable haptics
+
+The OnePlus 6 and 6T use an LRA resonating at 235 Hz, a 4255 us period,
+driven with up to 2088 mV as in the vendor device tree.
+
+Signed-off-by: David Heidelberg <david@ixit.cz>
+(cherry picked from commit 6c3c21a13919ae601b0304c7dbfc836ab6b68d06
+ https://gitlab.com/sdm845-mainline/linux)
+---
+ .../boot/dts/qcom/sdm845-oneplus-common.dtsi     | 16 ++++++++++++++++
+ 1 file changed, 16 insertions(+)
+
+diff --git a/arch/arm64/boot/dts/qcom/sdm845-oneplus-common.dtsi b/arch/arm64/boot/dts/qcom/sdm845-oneplus-common.dtsi
+index 439779f30..8317ff67d 100644
+--- a/arch/arm64/boot/dts/qcom/sdm845-oneplus-common.dtsi
++++ b/arch/arm64/boot/dts/qcom/sdm845-oneplus-common.dtsi
+@@ -9,6 +9,7 @@
+ 
+ #include <dt-bindings/arm/qcom,ids.h>
+ #include <dt-bindings/input/linux-event-codes.h>
++#include <dt-bindings/input/qcom,haptics.h>
+ #include <dt-bindings/leds/common.h>
+ #include <dt-bindings/regulator/qcom,rpmh-regulator.h>
+ #include <dt-bindings/sound/qcom,q6afe.h>
+@@ -666,6 +667,21 @@ led-1 {
+ 	};
+ };
+ 
++&pmi8998_haptics {
++	qcom,lra-period-us = <4255>;
++	qcom,vmax-microvolt = <2088000>;
++	qcom,lra-auto-res-mode = <QCOM_LRA_AUTO_RES_MODE_ZXD_EOP>;
++	qcom,lra-res-cal-period = <32>;
++	qcom,play-mode = <QCOM_HAPTICS_PLAY_MODE_BUFFER>;
++	qcom,wave-shape = <QCOM_HAPTICS_WAVE_SHAPE_SINE>;
++	qcom,lra-high-z = <QCOM_HAPTICS_LRA_HIGH_Z_OPT1>;
++	qcom,brake-pattern = <0x3 0x3 0x3 0x3>;
++	qcom,drive-period-min-variation-percent = <5>;
++	qcom,drive-period-max-variation-percent = <5>;
++
++	status = "okay";
++};
++
+ &q6afedai {
+ 	dai@22 {
+ 		reg = <QUATERNARY_MI2S_RX>;
+-- 
+2.98.0
+
