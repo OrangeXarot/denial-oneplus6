@@ -1,0 +1,6 @@
+[Unit]
+Description=Tell the USB gadget that the cable was pulled (OnePlus 6)
+
+[Service]
+Type=oneshot
+ExecStart=/usr/lib/enchilada-port/enchilada-usb-unplugged

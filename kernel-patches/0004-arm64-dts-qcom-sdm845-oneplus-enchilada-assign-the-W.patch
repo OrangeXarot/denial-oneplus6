@@ -1,0 +1,26 @@
+From 538c7e63ddbae1cff52520a19c5ca759e1a1817e Mon Sep 17 00:00:00 2001
+From: OrangeXarot <OrangeXarot@users.noreply.github.com>
+Date: Wed, 23 Dec 2026 20:18:54 +0100
+Subject: [PATCH] arm64: dts: qcom: sdm845-oneplus-enchilada: assign the Wi-Fi
+ memory early
+
+The phone sometimes hung at boot when the memory was assigned with the
+modem running. The firmware's secure region is 16 KiB.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ arch/arm64/boot/dts/qcom/sdm845-oneplus-enchilada.dts | 4 ++++
+ 1 file changed, 4 insertions(+)
+
+diff --git a/arch/arm64/boot/dts/qcom/sdm845-oneplus-enchilada.dts b/arch/arm64/boot/dts/qcom/sdm845-oneplus-enchilada.dts
+index 952899111..b696f6d54 100644
+--- a/arch/arm64/boot/dts/qcom/sdm845-oneplus-enchilada.dts
++++ b/arch/arm64/boot/dts/qcom/sdm845-oneplus-enchilada.dts
+@@ -584,3 +584,7 @@ dig {
+ 		};
+ 	};
+ };
++
++&wifi {
++	qcom,msa-secure-size = <0x4000>;
++};

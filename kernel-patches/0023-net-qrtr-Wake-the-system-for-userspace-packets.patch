@@ -1,0 +1,163 @@
+From 4b1fdf664ea365ca790015b9347244e243dd822a Mon Sep 17 00:00:00 2001
+From: Filippo Falezza <effeffe99@gmail.com>
+Date: Sun, 20 Dec 2026 01:47:37 +0500
+Subject: [PATCH] net: qrtr: Wake the system for userspace packets
+
+On Qualcomm phones the modem reports an incoming call or SMS as a QMI
+indication over QRTR, which ModemManager or a similar daemon reads from
+a QRTR socket. While the system is in suspend-to-idle, the GLINK
+interrupt that carries the packet still fires, since it is requested
+with IRQF_NO_SUSPEND, and the packet is queued on the socket. Nothing
+reports a wakeup event though, so the system goes back to idle with
+userspace frozen and the call rings out unnoticed.
+
+The transport cannot decide this on its own. Reporting a wakeup for
+every GLINK interrupt aborts most suspends, because the name service
+and in-kernel QMI clients such as ath10k's WLFW keep talking to the
+remotes while devices suspend. Reporting only once the edge is
+suspended (in its noirq phase) misses the packets that arrive after
+userspace is frozen but before that point: on SM7250 a call and an SMS
+that arrived in that window went unnoticed until the next wakeup.
+
+QRTR knows who a packet is for. Let an endpoint name a device to report
+wakeup events on, and report a hard wakeup event with
+pm_wakeup_dev_event() when a data packet from that endpoint is queued
+on a socket owned by userspace. Control packets and packets for kernel
+sockets do not wake the system: the kernel handles those while
+suspending anyway. Decide before queueing the skb, since the socket
+owns it afterwards.
+
+In the SMD/GLINK transport, use the rpmsg device of the IPCRTR channel.
+It is wakeup capable but disabled by default, and userspace enables it
+through power/wakeup for the remotes it wants to be woken by, typically
+the modem.
+
+Signed-off-by: Filippo Falezza <effeffe99@gmail.com>
+Link: https://lkml.iu.edu/2610.3/04917.html
+Signed-off-by: taygoth <taygoth@gmail.com>
+(cherry picked from commit 6792f3b0526be21bb5815fc510a57eebbdad85e2)
+---
+ net/qrtr/af_qrtr.c | 18 ++++++++++++++++++
+ net/qrtr/qrtr.h    |  4 ++++
+ net/qrtr/smd.c     | 14 +++++++++++++-
+ 3 files changed, 35 insertions(+), 1 deletion(-)
+
+diff --git a/net/qrtr/af_qrtr.c b/net/qrtr/af_qrtr.c
+index 38c88b44c..a7df25642 100644
+--- a/net/qrtr/af_qrtr.c
++++ b/net/qrtr/af_qrtr.c
+@@ -5,6 +5,7 @@
+  */
+ #include <linux/module.h>
+ #include <linux/netlink.h>
++#include <linux/pm_wakeup.h>
+ #include <linux/qrtr.h>
+ #include <linux/termios.h>	/* For TIOCINQ/OUTQ */
+ #include <linux/spinlock.h>
+@@ -516,6 +517,7 @@ int qrtr_endpoint_post(struct qrtr_endpoint *ep, const void *data, size_t len)
+ 	size_t size;
+ 	unsigned int ver;
+ 	size_t hdrlen;
++	bool wake;
+ 
+ 	if (len == 0 || len & 3)
+ 		return -EINVAL;
+@@ -609,11 +611,27 @@ int qrtr_endpoint_post(struct qrtr_endpoint *ep, const void *data, size_t len)
+ 		if (!ipc)
+ 			goto err;
+ 
++		/*
++		 * If userspace is frozen for a system suspend, nothing reads
++		 * this packet until something else wakes the system: an
++		 * incoming call or message would go unnoticed. Let the
++		 * endpoint wake the system, if wakeup is enabled for it.
++		 * Kernel sockets (the name service, in-kernel QMI clients) are
++		 * served while suspending, and their traffic must not abort
++		 * the suspend. Decide before queueing: once queued, the skb
++		 * belongs to the socket and may already be freed.
++		 */
++		wake = ep->wakeup_dev && cb->type == QRTR_TYPE_DATA &&
++		       !ipc->sk.sk_kern_sock;
++
+ 		if (sock_queue_rcv_skb(&ipc->sk, skb)) {
+ 			qrtr_port_put(ipc);
+ 			goto err;
+ 		}
+ 
++		if (wake)
++			pm_wakeup_dev_event(ep->wakeup_dev, 0, true);
++
+ 		qrtr_port_put(ipc);
+ 	}
+ 
+diff --git a/net/qrtr/qrtr.h b/net/qrtr/qrtr.h
+index de2de69a6..089302323 100644
+--- a/net/qrtr/qrtr.h
++++ b/net/qrtr/qrtr.h
+@@ -4,6 +4,7 @@
+ 
+ #include <linux/types.h>
+ 
++struct device;
+ struct sk_buff;
+ 
+ /* endpoint node id auto assignment */
+@@ -12,6 +13,8 @@ struct sk_buff;
+ /**
+  * struct qrtr_endpoint - endpoint handle
+  * @xmit: Callback for outgoing packets
++ * @wakeup_dev: Device to report a wakeup event on when a data packet from
++ *	this endpoint is queued for a userspace socket, or NULL
+  *
+  * The socket buffer passed to the xmit function becomes owned by the endpoint
+  * driver.  As such, when the driver is done with the buffer, it should
+@@ -19,6 +22,7 @@ struct sk_buff;
+  */
+ struct qrtr_endpoint {
+ 	int (*xmit)(struct qrtr_endpoint *ep, struct sk_buff *skb);
++	struct device *wakeup_dev;
+ 	/* private: not for endpoint use */
+ 	struct qrtr_node *node;
+ };
+diff --git a/net/qrtr/smd.c b/net/qrtr/smd.c
+index c91bf030f..e3b2b67df 100644
+--- a/net/qrtr/smd.c
++++ b/net/qrtr/smd.c
+@@ -4,6 +4,7 @@
+  * Copyright (c) 2013, The Linux Foundation. All rights reserved.
+  */
+ 
++#include <linux/device.h>
+ #include <linux/module.h>
+ #include <linux/skbuff.h>
+ #include <linux/rpmsg.h>
+@@ -68,10 +69,20 @@ static int qcom_smd_qrtr_probe(struct rpmsg_device *rpdev)
+ 	qdev->channel = rpdev->ept;
+ 	qdev->dev = &rpdev->dev;
+ 	qdev->ep.xmit = qcom_smd_qrtr_send;
++	qdev->ep.wakeup_dev = &rpdev->dev;
++
++	/*
++	 * Packets from the remote, such as an incoming call or SMS from the
++	 * modem, may wake the system. Keep it disabled by default, so that
++	 * userspace enables it only for the remotes it wants to be woken by.
++	 */
++	device_set_wakeup_capable(&rpdev->dev, true);
+ 
+ 	rc = qrtr_endpoint_register(&qdev->ep, QRTR_EP_NID_AUTO);
+-	if (rc)
++	if (rc) {
++		device_init_wakeup(&rpdev->dev, false);
+ 		return rc;
++	}
+ 
+ 	dev_set_drvdata(&rpdev->dev, qdev);
+ 
+@@ -85,6 +96,7 @@ static void qcom_smd_qrtr_remove(struct rpmsg_device *rpdev)
+ 	struct qrtr_smd_dev *qdev = dev_get_drvdata(&rpdev->dev);
+ 
+ 	qrtr_endpoint_unregister(&qdev->ep);
++	device_init_wakeup(&rpdev->dev, false);
+ 
+ 	dev_set_drvdata(&rpdev->dev, NULL);
+ }

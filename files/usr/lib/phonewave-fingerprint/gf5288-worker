@@ -263,7 +263,8 @@ def wait_finger_up(g, ctl, seconds):
             raise OSError(errno.EPROTO, 'command while waiting for lift')
         for ev in events(g, 0.5):
             if ev['mask'] & gfqsee.MASK_FINGER_UP:
-                return
+                return True
+    return False
 
 
 def do_verify(g, ctl):
@@ -310,9 +311,13 @@ def do_verify(g, ctl):
         ctl.emit(f'UFW1 sample {code} 0 {fid} 0')
         if ctl.line(10000) != 'finish':
             raise OSError(errno.EPROTO, 'expected finish')
+        err('verify result', code, fid)
+        # A match ends the TA's listening, and no lift is reported. Otherwise
+        # let the finger leave first, so the next session starts without it.
+        lifted = code != 0 and wait_finger_up(g, ctl, 2.5)
         g.cancel()
-        if code:
-            wait_finger_up(g, ctl, 2.5)
+        if lifted:
+            g.still_listening()
         ctl.emit('UFW1 cleaned')
         ctl.emit(f'UFF1 result {code} {fid}')
     except BaseException:
@@ -363,8 +368,10 @@ def main():
                 raise OSError(errno.EIO, f'remove failed ({st})')
             ctl.emit('UFF1 result 0 0')
         elif op == 'enroll':
+            g.fresh_chip()
             do_enroll(g, ctl)
         elif op == 'verify':
+            g.fresh_chip()
             do_verify(g, ctl)
         else:
             raise OSError(errno.EINVAL, f'unknown operation {op!r}')

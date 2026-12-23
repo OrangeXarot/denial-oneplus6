@@ -1,7 +1,7 @@
-From 573011c58a313a5446c8a282f58c36db6e506f7d Mon Sep 17 00:00:00 2001
-From: OnePlus 6 Denial port <enchilada-port@localhost>
-Date: Tue, 22 Dec 2026 21:38:19 +0100
-Subject: [PATCH 12/15] media: i2c: imx519: reset the sensor before every start
+From fea263ef3237fa12bb928a4c6f7f1ea179b99a95 Mon Sep 17 00:00:00 2001
+From: OrangeXarot <OrangeXarot@users.noreply.github.com>
+Date: Wed, 23 Dec 2026 20:18:56 +0100
+Subject: [PATCH] media: i2c: imx519: reset the sensor before every start
 
 After the power-up alone the sensor accepts all registers, but in 15 of 40
 starts its frame counter stays at 0xff in streaming mode and no frame ever

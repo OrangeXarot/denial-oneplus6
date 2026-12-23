@@ -1,0 +1,28 @@
+From 5cf3fdf31192908ddb5fe7357d2c5f203140fef4 Mon Sep 17 00:00:00 2001
+From: OrangeXarot <OrangeXarot@users.noreply.github.com>
+Date: Wed, 23 Dec 2026 20:18:55 +0100
+Subject: [PATCH] arm64: dts: qcom: sdm845-oneplus-enchilada: turn unused
+ clocks and power domains off
+
+clk_ignore_unused and pd_ignore_unused keep the ones that the bootloader
+left on running for good, also in suspend. The phone boots and works
+without them.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ arch/arm64/boot/dts/qcom/sdm845-oneplus-enchilada.dts | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+diff --git a/arch/arm64/boot/dts/qcom/sdm845-oneplus-enchilada.dts b/arch/arm64/boot/dts/qcom/sdm845-oneplus-enchilada.dts
+index af7e88e00..36730973b 100644
+--- a/arch/arm64/boot/dts/qcom/sdm845-oneplus-enchilada.dts
++++ b/arch/arm64/boot/dts/qcom/sdm845-oneplus-enchilada.dts
+@@ -17,7 +17,7 @@ / {
+ 
+ 	chosen {
+ 		/* The first boot has no USB or serial: messages go to the screen. */
+-		bootargs = "rdinit=/init console=tty0 panic=0 clk_ignore_unused pd_ignore_unused";
++		bootargs = "rdinit=/init console=tty0 panic=0";
+ 
+ 		fdt-handoff {
+ 			/*

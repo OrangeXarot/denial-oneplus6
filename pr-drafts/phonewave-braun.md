@@ -34,7 +34,7 @@ shader. The cost of the CPU path was not compared with the old one.
 
 ## Second commit: more digital gain in the dark, reached within a second
 
-The IMX371 and IMX376 drivers hid a 4x digital gain (kernel patch 0013). With
+The IMX371 and IMX376 drivers hid a 4x digital gain (kernel patch 0021). With
 that gone, the IMX376 needs more than the 8x braun allows in a dim room.
 
 - `MAX_DIGITAL` 8 to 32. Lens shading is still dimmed fully from 8x on.

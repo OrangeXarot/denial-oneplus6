@@ -1,7 +1,7 @@
-From 17689fe43061f67a50008c9ab32bd7a08d58b23c Mon Sep 17 00:00:00 2001
-From: OnePlus 6 Denial port <enchilada-port@localhost>
-Date: Tue, 22 Dec 2026 21:38:18 +0100
-Subject: [PATCH 03/15] ASoC: qdsp6: q6voice: size the channel maps for CVD 2.3
+From da4b9d1687e9ccb0dcc2cbfb47da9028ba08fcbc Mon Sep 17 00:00:00 2001
+From: OrangeXarot <OrangeXarot@users.noreply.github.com>
+Date: Wed, 23 Dec 2026 20:18:55 +0100
+Subject: [PATCH] ASoC: qdsp6: q6voice: size the channel maps for CVD 2.3
 
 The DSP refuses a vocproc parameter of a size it does not know. The
 channel maps at the end of the channel info, the media format and the MFC

@@ -1,8 +1,7 @@
-From 61701f9a02f30d72287c2fe435352e3a5c16c84a Mon Sep 17 00:00:00 2001
-From: OnePlus 6 Denial port <enchilada-port@localhost>
-Date: Tue, 22 Dec 2026 21:38:19 +0100
-Subject: [PATCH 13/15] media: i2c: imx371, imx376: default to a digital gain
- of 1
+From b74c320d93e27e23e6e958bb0066d26ef2ef6be6 Mon Sep 17 00:00:00 2001
+From: OrangeXarot <OrangeXarot@users.noreply.github.com>
+Date: Wed, 23 Dec 2026 20:18:56 +0100
+Subject: [PATCH] media: i2c: imx371, imx376: default to a digital gain of 1
 
 The gain registers have 256 for 1x, as on the IMX519 and IMX355, and the
 drivers' own tables write that. The control then starts at 1024, so the
@@ -20,10 +19,10 @@ Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
  2 files changed, 6 insertions(+), 6 deletions(-)
 
 diff --git a/drivers/media/i2c/imx371.c b/drivers/media/i2c/imx371.c
-index 8229c1af0..a97440c6c 100644
+index 062bb4f68..04b4d4274 100644
 --- a/drivers/media/i2c/imx371.c
 +++ b/drivers/media/i2c/imx371.c
-@@ -51,9 +51,9 @@
+@@ -53,9 +53,9 @@
  #define IMX371_REG_R_DIGITAL_GAIN	CCI_REG16(0x0210)
  #define IMX371_REG_B_DIGITAL_GAIN	CCI_REG16(0x0212)
  #define IMX371_REG_GB_DIGITAL_GAIN	CCI_REG16(0x0214)
@@ -37,7 +36,7 @@ index 8229c1af0..a97440c6c 100644
  
  /* HDR control */
 diff --git a/drivers/media/i2c/imx376.c b/drivers/media/i2c/imx376.c
-index 21d539878..b3404fb11 100644
+index 82c84cc52..a3b943ea0 100644
 --- a/drivers/media/i2c/imx376.c
 +++ b/drivers/media/i2c/imx376.c
 @@ -51,9 +51,9 @@

@@ -1,8 +1,8 @@
 # Maintainer: OnePlus 6 Denial port contributors
 # Unofficial Denial Mobile support for the OnePlus 6 (enchilada, SDM845).
 pkgname=denial-enchilada-port
-pkgver=2026.12.22
-pkgrel=3
+pkgver=2026.12.23
+pkgrel=1
 pkgdesc="OnePlus 6 (enchilada) support for Denial Mobile: modem/Wi-Fi/BT bring-up, RTC, sensors, audio UCM, camera fixes, Goodix GF5288 fingerprint worker"
 arch=(any)
 url="https://github.com/OrangeXarot/denial-oneplus6"

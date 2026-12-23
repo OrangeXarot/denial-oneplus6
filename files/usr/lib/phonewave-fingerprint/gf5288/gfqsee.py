@@ -35,6 +35,9 @@ GF_RESET_AND_REINIT = 0x419
 
 GROUP = 0
 READY = '/run/phonewave-fingerprint/gf5288.ready'
+# Left by a session that saw the finger lift: the sensor still listens.
+LISTENING = '/run/phonewave-fingerprint/gf5288.listening'
+LISTENING_AGE = 10
 GROUP_PATH = b'/data/system/users/0/fpdata/\0'
 
 
@@ -166,12 +169,33 @@ class Goodix:
         st, _ = self.invoke(SET_ACTIVE_GROUP, p)
         if st:
             raise QseeError(f'set_active_group: {st}')
-        # A session may follow one that left the chip unarmed: reset it and
-        # let the TA service the reset interrupt, so it is configured afresh.
+
+    def fresh_chip(self):
+        """Make sure the chip listens, right before a session arms it. After
+        a match, or once nobody served it for a while, the TA leaves it deaf:
+        reset it and let the TA service the reset interrupt, so it is
+        configured afresh. Only here, and not after a touch that just ended
+        with a lift: with a reset at every session, probes included, the TA
+        can end up refusing every image (1006, 1009), for all fingers."""
+        try:
+            age = time.time() - os.stat(LISTENING).st_mtime
+            os.unlink(LISTENING)
+        except FileNotFoundError:
+            age = None
+        if age is not None and 0 <= age < LISTENING_AGE:
+            self.log('chip: still listening')
+            if self.wait_irq(20):
+                self.irq_events()
+            return
+        self.log('chip: reset')
         self.clear_irq()
         self.reset_chip()
         if self.wait_irq(300):
             self.irq_events()
+
+    def still_listening(self):
+        os.close(os.open(LISTENING, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_CLOEXEC, 0o600))
+        os.utime(LISTENING)
 
     def cancel(self):
         try:

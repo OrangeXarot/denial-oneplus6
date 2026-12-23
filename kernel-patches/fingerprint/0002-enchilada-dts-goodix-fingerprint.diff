@@ -1,10 +1,10 @@
 diff --git a/arch/arm64/boot/dts/qcom/sdm845-oneplus-enchilada.dts b/arch/arm64/boot/dts/qcom/sdm845-oneplus-enchilada.dts
-index c97da1174..9c220e6e0 100644
+index 4f4031624..be40a4af7 100644
 --- a/arch/arm64/boot/dts/qcom/sdm845-oneplus-enchilada.dts
 +++ b/arch/arm64/boot/dts/qcom/sdm845-oneplus-enchilada.dts
-@@ -131,3 +137,43 @@ &wcd9340 {
- 	qcom,micbias3-microvolt = <1800000>;
- 	qcom,micbias4-microvolt = <1800000>;
+@@ -636,3 +636,43 @@ dig {
+ &wifi {
+ 	qcom,msa-secure-size = <0x4000>;
  };
 +
 +/*

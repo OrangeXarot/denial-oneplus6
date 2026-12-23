@@ -1,7 +1,7 @@
-From abba49c54f1d9129a34f9bfb4454c10fad98b954 Mon Sep 17 00:00:00 2001
-From: OnePlus 6 Denial port <enchilada-port@localhost>
-Date: Tue, 22 Dec 2026 21:38:19 +0100
-Subject: [PATCH 14/15] media: i2c: imx376: try the first read again
+From d0a7d83834db69f016602cc79d59d3851f156145 Mon Sep 17 00:00:00 2001
+From: OrangeXarot <OrangeXarot@users.noreply.github.com>
+Date: Wed, 23 Dec 2026 20:18:56 +0100
+Subject: [PATCH] media: i2c: imx376: try the first read again
 
 In 1 of 73 boots of a OnePlus 6 the first read of the chip id timed out on
 the CCI bus ("master 1 queue 0 timeout"), the probe failed and the camera
@@ -14,7 +14,7 @@ Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
  1 file changed, 17 insertions(+), 7 deletions(-)
 
 diff --git a/drivers/media/i2c/imx376.c b/drivers/media/i2c/imx376.c
-index b3404fb11..689ef97a6 100644
+index 656333524..82c84cc52 100644
 --- a/drivers/media/i2c/imx376.c
 +++ b/drivers/media/i2c/imx376.c
 @@ -1356,7 +1356,7 @@ static int imx376_probe(struct i2c_client *client)

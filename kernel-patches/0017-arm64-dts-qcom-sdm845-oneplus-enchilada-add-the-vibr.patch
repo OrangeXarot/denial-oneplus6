@@ -1,0 +1,32 @@
+From 99776c1774f2f31074d41167087a19be59c5fa3c Mon Sep 17 00:00:00 2001
+From: OrangeXarot <OrangeXarot@users.noreply.github.com>
+Date: Wed, 23 Dec 2026 20:18:56 +0100
+Subject: [PATCH] arm64: dts: qcom: sdm845-oneplus-enchilada: add the vibration
+ motor
+
+With the limits of the stock device tree.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ arch/arm64/boot/dts/qcom/sdm845-oneplus-enchilada.dts | 8 ++++++++
+ 1 file changed, 8 insertions(+)
+
+diff --git a/arch/arm64/boot/dts/qcom/sdm845-oneplus-enchilada.dts b/arch/arm64/boot/dts/qcom/sdm845-oneplus-enchilada.dts
+index f953fd874..4f4031624 100644
+--- a/arch/arm64/boot/dts/qcom/sdm845-oneplus-enchilada.dts
++++ b/arch/arm64/boot/dts/qcom/sdm845-oneplus-enchilada.dts
+@@ -206,6 +206,14 @@ &pmi8998_charger {
+ 	monitored-battery = <&battery>;
+ };
+ 
++&pmi8998_haptics {
++	qcom,vmax-mv = <2088>;
++	qcom,ilim-ma = <800>;
++	qcom,wave-play-rate-us = <4255>;
++
++	status = "okay";
++};
++
+ &pmi8998_lpg {
+ 	status = "okay";
+ 

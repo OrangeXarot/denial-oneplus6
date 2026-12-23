@@ -1,0 +1,59 @@
+From 7ad6a22fa55002387ee46c6bc6a998c596d62e88 Mon Sep 17 00:00:00 2001
+From: OrangeXarot <OrangeXarot@users.noreply.github.com>
+Date: Wed, 23 Dec 2026 20:18:55 +0100
+Subject: [PATCH] arm64: dts: qcom: sdm845-oneplus-enchilada: add voice calls
+
+Add the VoiceMMode1 front end to the sound card.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ .../dts/qcom/sdm845-oneplus-enchilada.dts     | 22 +++++++++++++++++++
+ 1 file changed, 22 insertions(+)
+
+diff --git a/arch/arm64/boot/dts/qcom/sdm845-oneplus-enchilada.dts b/arch/arm64/boot/dts/qcom/sdm845-oneplus-enchilada.dts
+index 36730973b..f953fd874 100644
+--- a/arch/arm64/boot/dts/qcom/sdm845-oneplus-enchilada.dts
++++ b/arch/arm64/boot/dts/qcom/sdm845-oneplus-enchilada.dts
+@@ -8,6 +8,7 @@
+ #include <dt-bindings/clock/qcom,camcc-sdm845.h>
+ #include <dt-bindings/leds/common.h>
+ #include <dt-bindings/media/video-interfaces.h>
++#include <dt-bindings/sound/qcom,q6voice.h>
+ #include "sdm845-oneplus-common.dtsi"
+ 
+ / {
+@@ -232,6 +233,18 @@ led@5 {
+ 	};
+ };
+ 
++&q6cvp {
++	status = "okay";
++};
++
++&q6cvs {
++	status = "okay";
++};
++
++&q6mvm {
++	status = "okay";
++};
++
+ &sound {
+ 	model = "OnePlus 6";
+ 	audio-routing = "RX_BIAS", "MCLK",
+@@ -239,6 +252,15 @@ &sound {
+ 			"AMIC3", "MIC BIAS4",
+ 			"AMIC4", "MIC BIAS1",
+ 			"AMIC5", "MIC BIAS4";
++
++	/* Voice calls: no audio passes through the PCM, see q6voice-dai.c */
++	voicemmode1-dai-link {
++		link-name = "VoiceMMode1";
++
++		cpu {
++			sound-dai = <&q6voicedai VOICEMMODE1>;
++		};
++	};
+ };
+ 
+ &speaker_playback_dai {

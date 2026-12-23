@@ -1,7 +1,7 @@
-From ae24254e9bb676e79ca07ef027b0a068ef078e83 Mon Sep 17 00:00:00 2001
-From: OnePlus 6 Denial port <enchilada-port@localhost>
-Date: Tue, 22 Dec 2026 21:38:18 +0100
-Subject: [PATCH 05/15] ASoC: qdsp6: q6voice: start the back ends of a call
+From 00bd073b8bec35ebeec3dbf9f3fc1a3965096c6a Mon Sep 17 00:00:00 2001
+From: OrangeXarot <OrangeXarot@users.noreply.github.com>
+Date: Wed, 23 Dec 2026 20:18:55 +0100
+Subject: [PATCH] ASoC: qdsp6: q6voice: start the back ends of a call
 
 Userspace only prepares the voice front ends, as they carry no samples. A
 SLIMbus codec activates the channels of its stream in the trigger, so the
@@ -18,7 +18,7 @@ Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
  1 file changed, 123 insertions(+), 4 deletions(-)
 
 diff --git a/sound/soc/qcom/qdsp6/q6voice-dai.c b/sound/soc/qcom/qdsp6/q6voice-dai.c
-index 58e01c0a0..88e5ddf4e 100644
+index f7be20249..08ea1c4c2 100644
 --- a/sound/soc/qcom/qdsp6/q6voice-dai.c
 +++ b/sound/soc/qcom/qdsp6/q6voice-dai.c
 @@ -24,10 +24,15 @@

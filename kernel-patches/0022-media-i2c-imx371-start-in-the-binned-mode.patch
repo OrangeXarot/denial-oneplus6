@@ -1,0 +1,126 @@
+From 45e087b4ce2403057041c8e3190d057914cfac15 Mon Sep 17 00:00:00 2001
+From: OrangeXarot <OrangeXarot@users.noreply.github.com>
+Date: Wed, 23 Dec 2026 20:18:56 +0100
+Subject: [PATCH] media: i2c: imx371: start in the binned mode
+
+The colour filter is a Quad Bayer one, so the full resolution mode does not
+have the format the driver reports and looks black and white. Users that
+take the sensor's current format, as braun does, got that. Put the 2x2
+binned mode first, which makes it the default, and let the controls start
+with its link frequency and line length instead of those of the full mode.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ drivers/media/i2c/imx371.c | 53 +++++++++++++++++++-------------------
+ 1 file changed, 27 insertions(+), 26 deletions(-)
+
+diff --git a/drivers/media/i2c/imx371.c b/drivers/media/i2c/imx371.c
+index 04b4d4274..7481094e6 100644
+--- a/drivers/media/i2c/imx371.c
++++ b/drivers/media/i2c/imx371.c
+@@ -613,23 +613,7 @@ static const struct imx371_link_freq_config link_freq_configs_24[] = {
+ 
+ /* Mode configs */
+ static const struct imx371_mode supported_modes[] = {
+-	{
+-		.width = IMX371_PIXEL_ARRAY_WIDTH,
+-		.height = IMX371_PIXEL_ARRAY_HEIGHT,
+-		.vts_def = IMX371_VTS_30FPS,
+-		.vts_min = IMX371_VTS_30FPS,
+-		.reg_list = {
+-			.num_of_regs = ARRAY_SIZE(mode_4656x3496_regs),
+-			.regs = mode_4656x3496_regs,
+-		},
+-		.link_freq_index = IMX371_LINK_FREQ_1308MBPS,
+-		.crop = {
+-			.left = IMX371_PIXEL_ARRAY_LEFT,
+-			.top = IMX371_PIXEL_ARRAY_TOP,
+-			.width = IMX371_PIXEL_ARRAY_WIDTH,
+-			.height = IMX371_PIXEL_ARRAY_HEIGHT,
+-		},
+-	},
++	/* The first one is the default: the only one that is real Bayer data */
+ 	{
+ 		.width = 2304,
+ 		.height = 1728,
+@@ -647,6 +631,23 @@ static const struct imx371_mode supported_modes[] = {
+ 			.height = 3456,
+ 		},
+ 	},
++	{
++		.width = IMX371_PIXEL_ARRAY_WIDTH,
++		.height = IMX371_PIXEL_ARRAY_HEIGHT,
++		.vts_def = IMX371_VTS_30FPS,
++		.vts_min = IMX371_VTS_30FPS,
++		.reg_list = {
++			.num_of_regs = ARRAY_SIZE(mode_4656x3496_regs),
++			.regs = mode_4656x3496_regs,
++		},
++		.link_freq_index = IMX371_LINK_FREQ_1308MBPS,
++		.crop = {
++			.left = IMX371_PIXEL_ARRAY_LEFT,
++			.top = IMX371_PIXEL_ARRAY_TOP,
++			.width = IMX371_PIXEL_ARRAY_WIDTH,
++			.height = IMX371_PIXEL_ARRAY_HEIGHT,
++		},
++	},
+ };
+ 
+ struct imx371 {
+@@ -1226,8 +1227,10 @@ static int imx371_init_controls(struct imx371 *imx371)
+ 	struct v4l2_fwnode_device_properties props;
+ 	struct v4l2_ctrl_handler *ctrl_hdlr;
+ 	const struct imx371_link_cfg *link_cfg;
++	u32 link_freq_index = imx371->cur_mode->link_freq_index;
+ 	s64 vblank_def;
+ 	s64 vblank_min;
++	s64 h_blank;
+ 	s64 pixel_rate;
+ 	int ret;
+ 
+@@ -1242,7 +1245,7 @@ static int imx371_init_controls(struct imx371 *imx371)
+ 				&imx371_ctrl_ops,
+ 				V4L2_CID_LINK_FREQ,
+ 				ARRAY_SIZE(link_freq_menu_items_24) - 1,
+-				0,
++				link_freq_index,
+ 				imx371->link_freq_menu_items);
+ 
+ 	if (imx371->link_freq)
+@@ -1258,9 +1261,9 @@ static int imx371_init_controls(struct imx371 *imx371)
+ 	if (imx371->vflip)
+ 		imx371->vflip->flags |= V4L2_CTRL_FLAG_MODIFY_LAYOUT;
+ 
+-	link_freq_cfgs = &imx371->link_freq_configs[0];
+-	link_cfg = link_freq_cfgs[imx371->lane_mode_idx].link_cfg;
+-	pixel_rate = link_freq_to_pixel_rate(imx371->link_freq_menu_items[0],
++	link_freq_cfgs = &imx371->link_freq_configs[link_freq_index];
++	link_cfg = &link_freq_cfgs->link_cfg[imx371->lane_mode_idx];
++	pixel_rate = link_freq_to_pixel_rate(imx371->link_freq_menu_items[link_freq_index],
+ 					     link_cfg);
+ 	dev_dbg(&client->dev, "pixel_rate: %lld\n", pixel_rate);
+ 
+@@ -1278,12 +1281,10 @@ static int imx371_init_controls(struct imx371 *imx371)
+ 				IMX371_VTS_MAX - imx371->cur_mode->height, 1,
+ 				vblank_def);
+ 
++	h_blank = link_freq_cfgs->pixels_per_line - imx371->cur_mode->width;
+ 	imx371->hblank = v4l2_ctrl_new_std(
+ 				ctrl_hdlr, &imx371_ctrl_ops, V4L2_CID_HBLANK,
+-				IMX371_PPL_DEFAULT - imx371->cur_mode->width,
+-				IMX371_PPL_DEFAULT - imx371->cur_mode->width,
+-				1,
+-				IMX371_PPL_DEFAULT - imx371->cur_mode->width);
++				h_blank, h_blank, 1, h_blank);
+ 
+ 	if (imx371->hblank)
+ 		imx371->hblank->flags |= V4L2_CTRL_FLAG_READ_ONLY;
+@@ -1463,7 +1464,7 @@ static int imx371_probe(struct i2c_client *client)
+ 	if (ret)
+ 		goto error_identify;
+ 
+-	/* Set default mode to max resolution */
++	/* Set the default mode */
+ 	imx371->cur_mode = &supported_modes[0];
+ 
+ 	ret = imx371_init_controls(imx371);

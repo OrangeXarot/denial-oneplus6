@@ -1,0 +1,21 @@
+From bdec433037d495b9b0fff05df0340d81542fb176 Mon Sep 17 00:00:00 2001
+From: OrangeXarot <OrangeXarot@users.noreply.github.com>
+Date: Wed, 23 Dec 2026 20:18:56 +0100
+Subject: [PATCH] devices: enchilada: enable the vibration motor
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ devices/enchilada/kernel.config | 3 +++
+ 1 file changed, 3 insertions(+)
+
+diff --git a/devices/enchilada/kernel.config b/devices/enchilada/kernel.config
+index 3b5fde2a4..1d59e7008 100644
+--- a/devices/enchilada/kernel.config
++++ b/devices/enchilada/kernel.config
+@@ -88,3 +88,6 @@ CONFIG_VIDEO_IMX371=y
+ CONFIG_VIDEO_IMX376=y
+ CONFIG_VIDEO_IMX519=y
+ CONFIG_VIDEO_LC898217=y
++
++# Vibration motor, on the PMI8998.
++CONFIG_INPUT_QCOM_PMI8998_HAPTICS=y

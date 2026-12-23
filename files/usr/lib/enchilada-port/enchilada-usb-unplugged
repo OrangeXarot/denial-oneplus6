@@ -1,0 +1,15 @@
+#!/bin/sh
+# The USB controller of the OnePlus 6 gets no VBUS signal: after the cable is
+# pulled the gadget stays "configured", and usb-sleep-inhibit keeps the phone
+# awake. The charger does know; bind the gadget again so its state is true.
+sleep 3
+[ "$(cat /sys/class/power_supply/pmi8998-charger/online)" = 0 ] || exit 0
+for g in /sys/kernel/config/usb_gadget/*; do
+	udc=$(cat "$g/UDC" 2>/dev/null)
+	[ -n "$udc" ] || continue
+	[ "$(cat "/sys/class/udc/$udc/state")" = "not attached" ] && continue
+	echo "" > "$g/UDC"
+	sleep 1
+	echo "$udc" > "$g/UDC"
+	echo "cable pulled, $udc is now: $(cat "/sys/class/udc/$udc/state")"
+done

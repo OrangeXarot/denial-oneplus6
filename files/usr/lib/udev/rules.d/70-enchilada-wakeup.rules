@@ -1,0 +1,6 @@
+# A call or an SMS wakes the phone: the modem's QRTR channel offers this with
+# wakeup off (kernel: "net: qrtr: Wake the system for userspace packets").
+# phonewave's 70-phone-wakeup.rules looks for a remoteproc named "modem"; on
+# SDM845 it is named after its address. The channel binds again after every
+# modem restart. Does nothing on a kernel without the wake source.
+ACTION=="bind", SUBSYSTEM=="rpmsg", DRIVER=="qcom_smd_qrtr", ATTRS{name}=="4080000.remoteproc", TEST=="power/wakeup", ATTR{power/wakeup}="enabled"

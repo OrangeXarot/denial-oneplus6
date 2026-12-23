@@ -1,8 +1,7 @@
-From 867f3ebfe8d757acfa5ee58d2dfb571824d3e772 Mon Sep 17 00:00:00 2001
-From: OnePlus 6 Denial port <enchilada-port@localhost>
-Date: Tue, 22 Dec 2026 21:38:18 +0100
-Subject: [PATCH 04/15] ASoC: qdsp6: q6voice: add the SLIMBUS_0 and QUAT_MI2S
- ports
+From 30bb99c9cade26d6b9f0229b68463e998f1c894c Mon Sep 17 00:00:00 2001
+From: OrangeXarot <OrangeXarot@users.noreply.github.com>
+Date: Wed, 23 Dec 2026 20:18:55 +0100
+Subject: [PATCH] ASoC: qdsp6: q6voice: add the SLIMBUS_0 and QUAT_MI2S ports
 
 The OnePlus 6 has its earpiece and microphones on the WCD9340 behind
 SLIMBUS_0 and its loudspeaker on QUAT_MI2S. Let calls be routed to them.
@@ -13,24 +12,25 @@ Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
  1 file changed, 26 insertions(+)
 
 diff --git a/sound/soc/qcom/qdsp6/q6voice-dai.c b/sound/soc/qcom/qdsp6/q6voice-dai.c
-index 951ce01cf..58e01c0a0 100644
+index 08ea1c4c2..ef2f87b7b 100644
 --- a/sound/soc/qcom/qdsp6/q6voice-dai.c
 +++ b/sound/soc/qcom/qdsp6/q6voice-dai.c
-@@ -318,11 +318,13 @@ static const struct snd_kcontrol_new q6voice_controls[] = {
+@@ -437,12 +437,14 @@ static const struct snd_kcontrol_new q6voice_controls[] = {
  
  static const struct snd_kcontrol_new cs_voice_tx_mixer[] = {
  	Q6VOICE_SWITCH("PRI_MI2S_TX"),
 +	Q6VOICE_SWITCH("SLIMBUS_0_TX"),
  	Q6VOICE_SWITCH("TX_CODEC_DMA_TX_3"),
+ 	Q6VOICE_SWITCH("PRIMARY_TDM_TX_0"),
  };
  
  static const struct snd_kcontrol_new voicemmode1_tx_mixer[] = {
  	Q6VOICE_SWITCH("PRI_MI2S_TX"),
 +	Q6VOICE_SWITCH("SLIMBUS_0_TX"),
  	Q6VOICE_SWITCH("TX_CODEC_DMA_TX_3"),
+ 	Q6VOICE_SWITCH("PRIMARY_TDM_TX_0"),
  };
- 
-@@ -341,6 +343,16 @@ static const struct snd_kcontrol_new tert_tdm_rx_0_mixer[] = {
+@@ -467,6 +469,16 @@ static const struct snd_kcontrol_new quin_tdm_rx_0_mixer[] = {
  	Q6VOICE_SWITCH("VoiceMMode1"),
  };
  
@@ -47,10 +47,10 @@ index 951ce01cf..58e01c0a0 100644
  static const struct snd_soc_dapm_widget q6voice_dapm_widgets[] = {
  	SND_SOC_DAPM_AIF_IN("CS-VOICE_DL1", "CS-VOICE Playback", 0, SND_SOC_NOPM, 0, 0),
  	SND_SOC_DAPM_AIF_OUT("CS-VOICE_UL1", "CS-VOICE Capture", 0, SND_SOC_NOPM, 0, 0),
-@@ -357,6 +369,10 @@ static const struct snd_soc_dapm_widget q6voice_dapm_widgets[] = {
- 			   rx_codec_dma_rx_0_mixer, ARRAY_SIZE(rx_codec_dma_rx_0_mixer)),
- 	SND_SOC_DAPM_MIXER("TERT_TDM_RX_0 Voice Mixer", SND_SOC_NOPM, 0, 0,
+@@ -485,6 +497,10 @@ static const struct snd_soc_dapm_widget q6voice_dapm_widgets[] = {
  			   tert_tdm_rx_0_mixer, ARRAY_SIZE(tert_tdm_rx_0_mixer)),
+ 	SND_SOC_DAPM_MIXER("QUIN_TDM_RX_0 Voice Mixer", SND_SOC_NOPM, 0, 0,
+ 			   quin_tdm_rx_0_mixer, ARRAY_SIZE(quin_tdm_rx_0_mixer)),
 +	SND_SOC_DAPM_MIXER("QUAT_MI2S_RX Voice Mixer", SND_SOC_NOPM, 0, 0,
 +			   quat_mi2s_rx_mixer, ARRAY_SIZE(quat_mi2s_rx_mixer)),
 +	SND_SOC_DAPM_MIXER("SLIMBUS_0_RX Voice Mixer", SND_SOC_NOPM, 0, 0,
@@ -58,23 +58,24 @@ index 951ce01cf..58e01c0a0 100644
  };
  
  static const struct snd_soc_dapm_route q6voice_dapm_routes[] = {
-@@ -367,10 +383,12 @@ static const struct snd_soc_dapm_route q6voice_dapm_routes[] = {
+@@ -495,11 +511,13 @@ static const struct snd_soc_dapm_route q6voice_dapm_routes[] = {
  
  	{ "CS-VOICE_UL1", NULL, "CS-Voice Capture Mixer" },
  	{ "CS-Voice Capture Mixer", "PRI_MI2S_TX", "PRI_MI2S_TX" },
 +	{ "CS-Voice Capture Mixer", "SLIMBUS_0_TX", "SLIMBUS_0_TX" },
  	{ "CS-Voice Capture Mixer", "TX_CODEC_DMA_TX_3", "TX_CODEC_DMA_TX_3" },
+ 	{ "CS-Voice Capture Mixer", "PRIMARY_TDM_TX_0", "PRIMARY_TDM_TX_0" },
  
  	{ "VOICEMMODE1_UL1", NULL, "VoiceMMode1 Capture Mixer" },
  	{ "VoiceMMode1 Capture Mixer", "PRI_MI2S_TX", "PRI_MI2S_TX" },
 +	{ "VoiceMMode1 Capture Mixer", "SLIMBUS_0_TX", "SLIMBUS_0_TX" },
  	{ "VoiceMMode1 Capture Mixer", "TX_CODEC_DMA_TX_3", "TX_CODEC_DMA_TX_3" },
+ 	{ "VoiceMMode1 Capture Mixer", "PRIMARY_TDM_TX_0", "PRIMARY_TDM_TX_0" },
  
- 	{ "PRI_MI2S_RX Voice Mixer", "CS-Voice", "CS-VOICE_DL1" },
-@@ -383,6 +401,14 @@ static const struct snd_soc_dapm_route q6voice_dapm_routes[] = {
- 	{ "TERT_TDM_RX_0 Voice Mixer", "CS-Voice", "CS-VOICE_DL1" },
- 	{ "TERT_TDM_RX_0 Voice Mixer", "VoiceMMode1", "VOICEMMODE1_DL1" },
- 	{ "TERT_TDM_RX_0", NULL, "TERT_TDM_RX_0 Voice Mixer" },
+@@ -516,6 +534,14 @@ static const struct snd_soc_dapm_route q6voice_dapm_routes[] = {
+ 	{ "QUIN_TDM_RX_0 Voice Mixer", "CS-Voice", "CS-VOICE_DL1" },
+ 	{ "QUIN_TDM_RX_0 Voice Mixer", "VoiceMMode1", "VOICEMMODE1_DL1" },
+ 	{ "QUIN_TDM_RX_0", NULL, "QUIN_TDM_RX_0 Voice Mixer" },
 +
 +	{ "QUAT_MI2S_RX Voice Mixer", "CS-Voice", "CS-VOICE_DL1" },
 +	{ "QUAT_MI2S_RX Voice Mixer", "VoiceMMode1", "VOICEMMODE1_DL1" },

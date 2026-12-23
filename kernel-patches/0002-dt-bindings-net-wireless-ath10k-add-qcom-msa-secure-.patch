@@ -1,0 +1,34 @@
+From 5fd2027eb3f1401ddfd6a83d3fb2933b751c4781 Mon Sep 17 00:00:00 2001
+From: OrangeXarot <OrangeXarot@users.noreply.github.com>
+Date: Wed, 23 Dec 2026 20:18:54 +0100
+Subject: [PATCH] dt-bindings: net: wireless: ath10k: add qcom,msa-secure-size
+
+On SDM845 assigning the MSA memory to the firmware while the modem runs can
+hang the SoC. Describe how the firmware splits that memory, so that it can
+be assigned before the modem is started.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ .../devicetree/bindings/net/wireless/qcom,ath10k.yaml    | 9 +++++++++
+ 1 file changed, 9 insertions(+)
+
+diff --git a/Documentation/devicetree/bindings/net/wireless/qcom,ath10k.yaml b/Documentation/devicetree/bindings/net/wireless/qcom,ath10k.yaml
+index e667d78b3..9b99187aa 100644
+--- a/Documentation/devicetree/bindings/net/wireless/qcom,ath10k.yaml
++++ b/Documentation/devicetree/bindings/net/wireless/qcom,ath10k.yaml
+@@ -148,6 +148,15 @@ properties:
+       Whether to skip executing an SCM call that reassigns the memory
+       region ownership.
+ 
++  qcom,msa-secure-size:
++    $ref: /schemas/types.yaml#/definitions/uint32
++    description:
++      Size in bytes of the secure region at the start of the MSA memory. The
++      firmware uses the rest as a non-secure region. If present, the memory is
++      assigned to the firmware before the modem that runs it is started,
++      instead of when the firmware asks for it. On SDM845 assigning memory
++      while the modem runs can hang the SoC.
++
+   qcom,no-msa-ready-indicator:
+     type: boolean
+     description:
