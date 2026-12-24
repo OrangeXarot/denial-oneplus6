@@ -1,0 +1,169 @@
+misc: fpc-qsee: no secure-world command across a system sleep
+
+A command to the fingerprint app can need the storage daemon to finish. When
+the system went to sleep with one in progress, the daemon was already frozen:
+the request timed out inside the secure world, and the phone either failed to
+sleep or hung.
+
+Let the command in progress finish before tasks are frozen, and keep new ones
+waiting, freezable, until the system is awake.
+
+diff --git a/drivers/misc/fpc-qsee.c b/drivers/misc/fpc-qsee.c
+index 7c9147a7e..7afdf6c91 100644
+--- a/drivers/misc/fpc-qsee.c
++++ b/drivers/misc/fpc-qsee.c
+@@ -17,6 +17,7 @@
+ #include <linux/delay.h>
+ #include <linux/firmware.h>
+ #include <linux/fs.h>
++#include <linux/freezer.h>
+ #include <linux/gpio/consumer.h>
+ #include <linux/interrupt.h>
+ #include <linux/miscdevice.h>
+@@ -30,6 +31,7 @@
+ #include <linux/poll.h>
+ #include <linux/regulator/consumer.h>
+ #include <linux/slab.h>
++#include <linux/suspend.h>
+ #include <linux/uaccess.h>
+ #include <linux/wait.h>
+ 
+@@ -95,6 +97,9 @@ struct fpc_qsee {
+ 	int irq_num;
+ 
+ 	struct mutex cmd_lock;		/* one command page at a time */
++	struct notifier_block pm_nb;
++	wait_queue_head_t pm_wq;
++	bool suspending;		/* under cmd_lock; no new commands */
+ 	struct qcom_tzmem_pool *pool;
+ 	u32 *req;
+ 	u32 *rsp;
+@@ -154,6 +159,55 @@ static int fpc_cmd_release(struct inode *inode, struct file *file)
+ 
+ static int fpc_listener_serve(u32 id, void *priv);
+ 
++/*
++ * Takes cmd_lock for one command. A command may need the storage daemon to
++ * finish, and the daemon is frozen during a system sleep: a command that
++ * comes while the system goes to sleep waits here, where its task can be
++ * frozen, until the system is awake again.
++ */
++static int fpc_cmd_begin(struct fpc_qsee *d)
++{
++	int ret;
++
++	for (;;) {
++		mutex_lock(&d->cmd_lock);
++		if (!d->suspending)
++			return 0;
++		mutex_unlock(&d->cmd_lock);
++		ret = wait_event_freezable(d->pm_wq, !READ_ONCE(d->suspending));
++		if (ret)
++			return ret;
++	}
++}
++
++/*
++ * Runs before any task is frozen: cmd_lock is free once the command in
++ * progress has its answer from the storage daemon.
++ */
++static int fpc_pm_notify(struct notifier_block *nb, unsigned long action, void *data)
++{
++	struct fpc_qsee *d = container_of(nb, struct fpc_qsee, pm_nb);
++
++	switch (action) {
++	case PM_SUSPEND_PREPARE:
++	case PM_HIBERNATION_PREPARE:
++	case PM_RESTORE_PREPARE:
++		mutex_lock(&d->cmd_lock);
++		WRITE_ONCE(d->suspending, true);
++		mutex_unlock(&d->cmd_lock);
++		break;
++	case PM_POST_SUSPEND:
++	case PM_POST_HIBERNATION:
++	case PM_POST_RESTORE:
++		mutex_lock(&d->cmd_lock);
++		WRITE_ONCE(d->suspending, false);
++		mutex_unlock(&d->cmd_lock);
++		wake_up_all(&d->pm_wq);
++		break;
++	}
++	return NOTIFY_DONE;
++}
++
+ static int fpc_transfer(struct fpc_qsee *d, const void *in, size_t in_len, void *out,
+ 			size_t out_len)
+ {
+@@ -163,7 +217,9 @@ static int fpc_transfer(struct fpc_qsee *d, const void *in, size_t in_len, void
+ 	if (in_len > FPC_QSEE_PAGE_SIZE || out_len > FPC_QSEE_PAGE_SIZE)
+ 		return -EINVAL;
+ 
+-	mutex_lock(&d->cmd_lock);
++	ret = fpc_cmd_begin(d);
++	if (ret)
++		return ret;
+ 	memset(d->req, 0, FPC_TRANSFER_SIZE);
+ 	memset(d->rsp, 0, FPC_TRANSFER_SIZE);
+ 	memset(d->sh, 0, FPC_QSEE_PAGE_SIZE);
+@@ -248,7 +304,9 @@ static int fpc_km_raw(struct fpc_qsee *d, struct fpc_qsee_raw *r)
+ 	    r->payload_len < r->rsp_len || r->payload_len > FPC_QSEE_PAGE_SIZE)
+ 		return -EINVAL;
+ 
+-	mutex_lock(&d->cmd_lock);
++	ret = fpc_cmd_begin(d);
++	if (ret)
++		return ret;
+ 	memset(d->req, 0, FPC_QSEE_PAGE_SIZE);
+ 	memset(d->rsp, 0, FPC_QSEE_PAGE_SIZE);
+ 	if (copy_from_user(d->req, up, r->req_len)) {
+@@ -291,7 +349,9 @@ static int fpc_raw(struct fpc_qsee *d, struct fpc_qsee_raw *r)
+ 	    (r->payload_len && r->patch_off + 4 > r->req_len))
+ 		return -EINVAL;
+ 
+-	mutex_lock(&d->cmd_lock);
++	ret = fpc_cmd_begin(d);
++	if (ret)
++		return ret;
+ 	memset(d->sh, 0, FPC_QSEE_RAW_PAYLOAD);
+ 	memset(d->req, 0, FPC_QSEE_RAW_MAX);
+ 	memset(d->rsp, 0, FPC_QSEE_RAW_MAX);
+@@ -796,6 +856,7 @@ static int fpc_probe(struct platform_device *pdev)
+ 	init_waitqueue_head(&d->irq_wq);
+ 	init_waitqueue_head(&d->lst_wq);
+ 	init_waitqueue_head(&d->open_wq);
++	init_waitqueue_head(&d->pm_wq);
+ 	atomic_set(&d->open_count, 0);
+ 
+ 	d->plain = device_property_read_bool(&pdev->dev, "local,plain-send");
+@@ -962,9 +1023,13 @@ static int fpc_probe(struct platform_device *pdev)
+ 		.fops = &fpc_lst_fops,
+ 		.mode = 0600,
+ 	};
+-	ret = misc_register(&d->cmd_misc);
++	d->pm_nb.notifier_call = fpc_pm_notify;
++	ret = register_pm_notifier(&d->pm_nb);
+ 	if (ret)
+ 		goto err_started;
++	ret = misc_register(&d->cmd_misc);
++	if (ret)
++		goto err_pm;
+ 	ret = misc_register(&d->lst_misc);
+ 	if (ret)
+ 		goto err_cmd;
+@@ -972,6 +1037,8 @@ static int fpc_probe(struct platform_device *pdev)
+ 
+ err_cmd:
+ 	misc_deregister(&d->cmd_misc);
++err_pm:
++	unregister_pm_notifier(&d->pm_nb);
+ err_started:
+ 	if (d->started)
+ 		qcom_scm_qseecom_app_shutdown(d->app_id);
+@@ -996,6 +1063,7 @@ static void fpc_remove(struct platform_device *pdev)
+ 	misc_deregister(&d->cmd_misc);
+ 	misc_deregister(&d->lst_misc);
+ 	wait_event(d->open_wq, atomic_read(&d->open_count) == 0);
++	unregister_pm_notifier(&d->pm_nb);
+ 	if (d->started)
+ 		qcom_scm_qseecom_app_shutdown(d->app_id);
+ 	for (int i = 0; i < FPC_LISTENER_SLOTS; i++)
